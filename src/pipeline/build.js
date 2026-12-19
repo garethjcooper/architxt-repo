@@ -1,0 +1,200 @@
+/**
+ * Map builder (ported from openflowkit's src/dsl/map/build.ts, zero-dep JS).
+ *
+ * Facts -> tree of boxes. Folder chains with one child collapse into one box
+ * (deepest id wins). Every box respects MAX_CHILDREN: planBudget ranks
+ * sub-boxes by import degree, fold.js clusters loose files (Louvain /
+ * filename stems), overflow waits in a `more` box. Top-level folders become
+ * `part`s; externals go to an "Outside services" group (never pruned).
+ */
+
+import { foldFiles, MAX_CHILDREN, moreLabel, placeMore, planBudget, compare } from './fold.js';
+
+const TEXT_MAX = 140;
+const OUTSIDE = 'root#outside';
+const TOOLING = /(^|\/)(scripts?|tools|hack|bin|ci)\//i;
+
+const push = (map, key, value) => {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+};
+
+/**
+ * @param facts { files: [{path,loc}], imports: [{from,to,line,text,toKind}], links?: [], externals?: [{id,name,desc}], unresolvedImports?, source? }
+ */
+export function buildMap(facts, overlay = {}) {
+  const nodes = Object.create(null);
+  const alias = new Map();
+  const loc = new Map();
+  for (const f of facts.files) loc.set(f.path, Math.max(loc.get(f.path) ?? f.loc, f.loc));
+  const paths = [...loc.keys()].sort(compare);
+
+  const degree = new Map();
+  const bump = (id) => degree.set(id, (degree.get(id) ?? 0) + 1);
+  for (const i of facts.imports) { bump(i.from); if (i.toKind !== 'dir') bump(i.to); }
+  for (const l of facts.links ?? []) { bump(l.from); bump(l.to); }
+
+  const add = (id, kind, parent, name, extra = {}) => {
+    const given = overlay.names?.[id];
+    if (nodes[id]) throw new Error(`map: duplicate node id ${id}`);
+    const node = { id, kind, name: given?.name ?? name, parent, children: [], files: 0, loc: 0, ...extra };
+    for (const k of Object.keys(node)) if (node[k] === undefined) delete node[k];
+    nodes[id] = node;
+    if (parent) nodes[parent].children.push(id);
+    return node;
+  };
+
+  const split = (dir, files) => {
+    const sub = new Map();
+    const loose = [];
+    for (const f of files) {
+      const rel = dir ? f.slice(dir.length + 1) : f;
+      const slash = rel.indexOf('/');
+      if (slash < 0) loose.push(f);
+      else push(sub, rel.slice(0, slash), f);
+    }
+    return { sub, loose };
+  };
+
+  const importsFrom = new Map();
+  for (const i of facts.imports) if (i.toKind !== 'dir') push(importsFrom, i.from, i.to);
+  const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
+  const addFile = (f, parent) => add(f, 'file', parent, baseName(f), { path: f, files: 1, loc: loc.get(f) });
+  const sum = (fs) => fs.reduce((s, f) => s + (degree.get(f) ?? 0), 0);
+
+  const fileItem = (f) => ({ key: f, label: baseName(f).split('.')[0], noun: 'file', degree: degree.get(f) ?? 0, make: (p) => addFile(f, p) });
+  const folderItem = (dir, files, kind = 'folder') => ({
+    key: dir, label: baseName(dir), noun: kind === 'part' ? 'module' : 'folder', degree: sum(files), make: (p) => folder(dir, p, files, kind),
+  });
+  const reserved = new Set();
+  const spill = (parent, items) => placeMore(parent, items, {
+    item: (it, p) => it.make(p),
+    range: (id, p, name) => add(id, 'group', p, name, { ai: false }),
+  });
+
+  const fillBox = (id, subs, files, limit = MAX_CHILDREN) => {
+    const minor = subs.some((s) => !s.minor) ? subs.filter((s) => s.minor) : [];
+    const plan = planBudget(subs.filter((s) => !minor.includes(s)).map((s) => ({ id: s.key, degree: s.degree })), limit);
+    plan.folded.push(...minor.map((s) => s.key));
+    const byKey = new Map(subs.map((s) => [s.key, s]));
+    for (const k of plan.keep) byKey.get(k).make(id);
+    const here = new Set(files);
+    const internal = files.flatMap((from) => (importsFrom.get(from) ?? []).filter((to) => here.has(to)).map((to) => ({ from, to })));
+    const { groups, loose, more } = foldFiles(files, internal, plan.files, degree);
+    for (const g of groups) {
+      let gid = `${id}#${g.key}`;
+      for (let n = 2; nodes[gid] || reserved.has(gid); n++) gid = `${id}#${g.key}-${n}`;
+      add(gid, 'group', id, g.name, { ai: false, path: nodes[id].path });
+      fillBox(gid, [], g.files);
+    }
+    for (const f of loose) addFile(f, id);
+    const folded = plan.folded.map((k) => byKey.get(k));
+    if (!folded.length && !more.length) return;
+    const box = add(`${id}#more`, 'more', id, moreLabel(folded.map((i) => i.noun), more.length), { desc: 'Fewer connections; open to list them.' });
+    spill(box.id, [...folded, ...more.map(fileItem)]);
+  };
+
+  const fill = (id, dir, files, parts = []) => {
+    const { sub, loose: all } = split(dir, files);
+    let loose = all;
+    const subs = [...[...sub.keys()].sort(compare).map((seg) => folderItem(dir ? `${dir}/${seg}` : seg, sub.get(seg))), ...parts];
+    for (const g of overlay.groups?.[id] ?? (dir ? overlay.groups?.[dir] : undefined) ?? []) {
+      const gid = `${id}#${g.key}`;
+      const wanted = new Set(g.files);
+      const mine = loose.filter((f) => wanted.has(f));
+      if (!mine.length || g.key === 'more' || reserved.has(gid)) continue;
+      reserved.add(gid);
+      loose = loose.filter((f) => !wanted.has(f));
+      subs.push({
+        key: gid, label: g.name, noun: 'group', degree: sum(mine),
+        make: (p) => {
+          add(gid, 'group', p, g.name, { desc: g.desc, ai: true, path: dir || undefined });
+          fillBox(gid, [], mine);
+        },
+      });
+    }
+    fillBox(id, subs, loose);
+  };
+
+  const folder = (start, parent, files, kind = 'folder') => {
+    let dir = start;
+    const seen = [dir];
+    for (;;) {
+      const { sub, loose } = split(dir, files);
+      if (loose.length || sub.size !== 1) break;
+      dir = `${dir}/${[...sub.keys()][0]}`;
+      seen.push(dir);
+    }
+    for (const p of seen) alias.set(p, dir);
+    const label = dir.slice(start.lastIndexOf('/') + 1);
+    add(dir, kind, parent, `${label}/`, { path: dir });
+    fill(dir, dir, files);
+  };
+
+  add('root', 'folder', null, facts.source?.repo?.split('/').pop() ?? 'Repository');
+
+  const rest = paths;
+  const top = split('', rest);
+  const items = [];
+  for (const seg of [...top.sub.keys()].sort(compare)) {
+    const files = top.sub.get(seg);
+    items.push({ ...folderItem(seg, files, 'part'), ...(files.every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
+  }
+  const filesBox = items.length && top.loose.length;
+  if (filesBox) {
+    items.push({
+      key: 'root#files', label: 'Repo files', noun: 'group', degree: sum(top.loose),
+      make: (p) => { add('root#files', 'group', p, 'Repo files', { ai: false }); fillBox('root#files', [], top.loose); },
+    });
+  }
+  const externals = [...(facts.externals ?? [])].sort((a, b) => compare(a.id, b.id)).filter((e, i, all) => i === 0 || all[i - 1].id !== e.id);
+  if (externals.length) {
+    const services = externals.map((e) => ({
+      key: e.id, label: e.name, noun: 'service', degree: degree.get(e.id) ?? 0, make: (p) => add(e.id, 'external', p, e.name, { desc: e.desc }),
+    }));
+    items.push({
+      key: OUTSIDE, label: 'Outside services', noun: 'group', degree: services.reduce((s, x) => s + x.degree, 0),
+      make: (p) => {
+        add(OUTSIDE, 'group', p, 'Outside services', { desc: 'Services the code calls over the network.' });
+        fillBox(OUTSIDE, services, []);
+      },
+    });
+  }
+  fillBox('root', items, filesBox ? [] : top.loose);
+
+  const total = (id) => {
+    const n = nodes[id];
+    if (n.kind === 'file') return;
+    n.files = 0; n.loc = 0;
+    for (const c of n.children) { total(c); n.files += nodes[c].files; n.loc += nodes[c].loc; }
+  };
+  total('root');
+
+  let unresolved = facts.unresolvedImports ?? 0;
+  let importLines = 0;
+  const grouped = new Map();
+  for (const i of facts.imports) {
+    const dir = i.to.replace(/\/$/, '');
+    const to = i.toKind === 'dir' ? (dir === '' || dir === '.' ? 'root' : alias.get(dir)) : nodes[i.to]?.kind === 'file' ? i.to : undefined;
+    if (nodes[i.from]?.kind !== 'file' || !to) { unresolved++; continue; }
+    if (to === i.from) continue;
+    const key = `${i.from}\0${to}`;
+    const link = grouped.get(key) ?? grouped.set(key, { from: i.from, to, kind: 'import', evidence: [] }).get(key);
+    link.evidence.push({ file: i.from, line: i.line, text: i.text.trim().slice(0, TEXT_MAX) });
+    importLines++;
+  }
+  const byLine = (a, b) => a.line - b.line || compare(a.text, b.text);
+  const links = [...grouped.values()].map((l) => ({ ...l, evidence: l.evidence.sort(byLine) })).sort((a, b) => compare(a.from, b.from) || compare(a.to, b.to));
+  const known = (id) => (nodes[id] ? id : alias.get(id));
+  const extra = [];
+  for (const l of facts.links ?? []) {
+    const from = known(l.from), to = known(l.to);
+    if (from && to) extra.push({ ...l, from, to, evidence: [...l.evidence].sort((a, b) => compare(a.file, b.file) || byLine(a, b)) });
+    else unresolved++;
+  }
+  const first = (l) => (l.evidence[0] ? `${l.evidence[0].file}\0${String(l.evidence[0].line).padStart(9, '0')}` : '');
+  links.push(...extra.sort((a, b) => compare(a.from, b.from) || compare(a.to, b.to) || compare(a.kind, b.kind) || compare(first(a), first(b))));
+
+  return { root: 'root', nodes, links, source: facts.source ?? {}, stats: { files: paths.length, loc: nodes.root.loc, imports: importLines, unresolved } };
+}

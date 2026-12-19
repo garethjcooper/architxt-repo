@@ -1,0 +1,22 @@
+{
+  "name": "architxt-repo",
+  "version": "0.1.0",
+  "description": "Deterministic repository-to-architecture service for architxt. Pure function of repo HEAD; LLM explanation optional (off by default).",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "architxt-repo": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.25.10"
+  }
+}
