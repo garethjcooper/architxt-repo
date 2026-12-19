@@ -1,5 +1,5 @@
 /**
- * HTTP server — same contract as gitdiagram-serve so architxt needs no
+ * HTTP server — same contract as architxt-repo so architxt needs no
  * client changes beyond the base URL: POST /v1/analyze, POST /v1/cache/clear,
  * GET /healthz. LLM explanation optional via ARCHITXT_REPO_LLM / explain flag.
  */

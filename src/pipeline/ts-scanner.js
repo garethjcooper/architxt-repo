@@ -19,7 +19,7 @@ let initPromise = null;
 const languageCache = new Map(); // langKey -> Language | null
 let parser = null;
 
-const GRAMMAR_DIR = process.env.GITDIAGRAM_SERVE_TS_GRAMMAR_DIR
+const GRAMMAR_DIR = process.env.ARCHITXT_REPO_TS_GRAMMAR_DIR
   || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'node_modules', 'tree-sitter-wasms', 'out');
 
 /** Map a file extension to a grammar wasm basename + lang key. */

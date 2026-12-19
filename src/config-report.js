@@ -1,5 +1,5 @@
 /**
- * Startup config report: lists every GITDIAGRAM_SERVE_* variable so operators
+ * Startup config report: lists every ARCHITXT_REPO_* variable so operators
  * can see which knobs are active without reading the environment. Values of
  * credential-like variables (names containing KEY, TOKEN, SECRET, PASSWORD,
  * CREDENTIAL) are never printed — only whether they are set.
@@ -9,7 +9,7 @@ const SENSITIVE = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i;
 
 export function resolveLogConfigEnabled(requested) {
   if (typeof requested === 'boolean') return requested;
-  const raw = String(process.env.GITDIAGRAM_SERVE_LOG_CONFIG ?? '1').toLowerCase();
+  const raw = String(process.env.ARCHITXT_REPO_LOG_CONFIG ?? '1').toLowerCase();
   return !['0', 'false', 'off', 'no'].includes(raw);
 }
 
@@ -19,7 +19,7 @@ export function resolveLogConfigEnabled(requested) {
  */
 export function collectConfigReport(env = process.env) {
   return Object.keys(env)
-    .filter((k) => k.startsWith('GITDIAGRAM_SERVE_'))
+    .filter((k) => k.startsWith('ARCHITXT_REPO_'))
     .sort()
     .map((key) => {
       const raw = env[key];
@@ -38,5 +38,5 @@ export function formatConfigReport(env = process.env) {
     const v = r.value === null ? '<unset>' : r.value;
     return `  ${r.key}=${v}`;
   });
-  return `gitdiagram-serve config (${rows.length} vars):\n${lines.join('\n')}`;
+  return `architxt-repo config (${rows.length} vars):\n${lines.join('\n')}`;
 }

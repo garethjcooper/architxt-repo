@@ -267,7 +267,7 @@ export async function collectDeterministicFacts(repo, opts = {}) {
   };
 }
 
-const MAX_FACT_LINES = Number(process.env.GITDIAGRAM_SERVE_MAX_FACT_LINES || 400);
+const MAX_FACT_LINES = Number(process.env.ARCHITXT_REPO_MAX_FACT_LINES || 400);
 
 /** Render facts as a prompt block. */
 export function formatDeterministicFacts(facts, maxLines = MAX_FACT_LINES) {
@@ -284,7 +284,7 @@ export function formatDeterministicFacts(facts, maxLines = MAX_FACT_LINES) {
   }
   const pkgs = [...new Set(facts.external.map((e) => e.package))].sort();
   // Cap the package list too — 2000+ packages on a 5K-file repo blow the context.
-  const MAX_PKGS_SHOWN = Number(process.env.GITDIAGRAM_SERVE_MAX_FACT_PACKAGES || 120);
+  const MAX_PKGS_SHOWN = Number(process.env.ARCHITXT_REPO_MAX_FACT_PACKAGES || 120);
   const shownPkgs = pkgs.slice(0, MAX_PKGS_SHOWN);
   lines.push(`External packages imported (${pkgs.length}): ${shownPkgs.join(', ')}${pkgs.length > shownPkgs.length ? `, … ${pkgs.length - shownPkgs.length} more` : ''}`);
   return lines.join('\n');
@@ -343,7 +343,7 @@ export function extractSymbolFacts(fromPath, content) {
  * Symbol facts are purely a function of the repo tree at HEAD, so they are
  * cached in-process keyed by "<path>@<head>" — repeat analyses of the same
  * commit skip all file reads. Cache can be disabled with
- * GITDIAGRAM_SERVE_SYMBOL_CACHE=0/false/off/no (default on).
+ * ARCHITXT_REPO_SYMBOL_CACHE=0/false/off/no (default on).
  *
  * @returns {{byPath: Map<string, string[]>, scannedFiles: number, cache: 'hit'|'miss'}}
  */
@@ -351,7 +351,7 @@ const symbolCache = new Map();
 
 export function resolveSymbolCacheEnabled(requested) {
   if (typeof requested === 'boolean') return requested;
-  const raw = String(process.env.GITDIAGRAM_SERVE_SYMBOL_CACHE ?? '1').toLowerCase();
+  const raw = String(process.env.ARCHITXT_REPO_SYMBOL_CACHE ?? '1').toLowerCase();
   return !['0', 'false', 'off', 'no'].includes(raw);
 }
 
@@ -386,7 +386,7 @@ export async function collectSymbolFacts(repo, opts = {}) {
   return result;
 }
 
-const MAX_SYMBOL_LINES = Number(process.env.GITDIAGRAM_SERVE_MAX_SYMBOL_LINES || 300);
+const MAX_SYMBOL_LINES = Number(process.env.ARCHITXT_REPO_MAX_SYMBOL_LINES || 300);
 
 /** Render symbol facts as a prompt block. */
 export function formatSymbolIndex(facts, maxLines = MAX_SYMBOL_LINES) {

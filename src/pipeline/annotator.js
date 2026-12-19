@@ -4,8 +4,8 @@
  * Skipped entirely when ARCHITXT_REPO_LLM is off (default).
  */
 
-const BASE_URL = process.env.ARCHITXT_REPO_LLM_BASE_URL || process.env.GITDIAGRAM_SERVE_LLM_BASE_URL || 'https://api.openai.com/v1';
-const API_KEY = process.env.ARCHITXT_REPO_LLM_API_KEY || process.env.GITDIAGRAM_SERVE_LLM_API_KEY || '';
+const BASE_URL = process.env.ARCHITXT_REPO_LLM_BASE_URL || 'https://api.openai.com/v1';
+const API_KEY=process.env.ARCHITXT_REPO_LLM_API_KEY || '';
 const MODEL = process.env.ARCHITXT_REPO_LLM_MODEL || 'gpt-4o-mini';
 const TEMPERATURE = Number(process.env.ARCHITXT_REPO_LLM_TEMPERATURE ?? 0);
 

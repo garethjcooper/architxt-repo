@@ -3,7 +3,7 @@
  * git URI (https://, http://, git://, ssh://, git@host:…).
  *
  * Remote URIs are cloned ONCE into a persistent cache directory (default
- * ~/.cache/gitdiagram-serve/repos, configurable via GITDIAGRAM_SERVE_REPOS_CACHE_DIR — the
+ * ~/.cache/architxt-repo/repos, configurable via ARCHITXT_REPO_REPOS_CACHE_DIR — the
  * Docker image sets /repos, a named volume) and reused across requests.
  * On each request the cache entry is checked against upstream: if the remote
  * has new commits, it is updated (git fetch + reset to the remote tip);
@@ -20,17 +20,17 @@ import crypto from 'node:crypto';
 
 const exec = promisify(execFile);
 const MAX_README_BYTES = 750_000;
-const MAX_README_PROMPT_BYTES = Number(process.env.GITDIAGRAM_SERVE_MAX_README_PROMPT_BYTES || 8_192);
+const MAX_README_PROMPT_BYTES = Number(process.env.ARCHITXT_REPO_MAX_README_PROMPT_BYTES || 8_192);
 export { MAX_README_PROMPT_BYTES };
 
 // Persistent clone cache. Defaults to a user-writable dir for `npm start`;
-// the Docker image/compose explicitly set GITDIAGRAM_SERVE_REPOS_CACHE_DIR=/repos (named volume).
+// the Docker image/compose explicitly set ARCHITXT_REPO_REPOS_CACHE_DIR=/repos (named volume).
 import os from 'node:os';
-const CACHE_DIR = process.env.GITDIAGRAM_SERVE_REPOS_CACHE_DIR || path.join(os.homedir(), '.cache', 'gitdiagram-serve', 'repos');
+const CACHE_DIR = process.env.ARCHITXT_REPO_REPOS_CACHE_DIR || path.join(os.homedir(), '.cache', 'architxt-repo', 'repos');
 // Optional token for private https remotes: injected as https://x-access-token:<token>@host/…
-const GIT_TOKEN = process.env.GITDIAGRAM_SERVE_GIT_TOKEN || '';
+const GIT_TOKEN = process.env.ARCHITXT_REPO_GIT_TOKEN || '';
 // Max age of a cached clone before a fetch is attempted on request (0 = always check)
-const FETCH_INTERVAL_MS = Number(process.env.GITDIAGRAM_SERVE_REPOS_FETCH_INTERVAL_MS || 60_000);
+const FETCH_INTERVAL_MS = Number(process.env.ARCHITXT_REPO_REPOS_FETCH_INTERVAL_MS || 60_000);
 
 function isRemoteUri(input) {
   return /^(https?|git|ssh):\/\//i.test(input) || /^git@[^:]+:/i.test(input);

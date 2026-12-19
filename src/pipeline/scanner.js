@@ -2,7 +2,7 @@
  * Scanner facade — one entry point for all fact extraction.
  *
  * Strategy: tree-sitter AST when the grammar is available
- * (GITDIAGRAM_SERVE_TS_PARSER=1, default), regex otherwise.
+ * (ARCHITXT_REPO_TS_PARSER=1, default), regex otherwise.
  * Falls back per-file: if the AST path returns null (unsupported
  * language, grammar missing, parse error), the regex path runs.
  *
@@ -19,7 +19,7 @@ import * as ts from './ts-scanner.js';
 
 export function resolveTsParserEnabled(requested) {
   if (typeof requested === 'boolean') return requested;
-  const raw = String(process.env.GITDIAGRAM_SERVE_TS_PARSER ?? '1').toLowerCase();
+  const raw = String(process.env.ARCHITXT_REPO_TS_PARSER ?? '1').toLowerCase();
   return !['0', 'false', 'off', 'no'].includes(raw);
 }
 
