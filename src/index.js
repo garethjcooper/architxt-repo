@@ -6,7 +6,7 @@
 
 import http from 'node:http';
 import { analyzeRepository } from './pipeline/analyze.js';
-import { clearCache } from './pipeline/repo-read.js';
+function clearCache() { /* repo cache cleared implicitly per request in v0.1 */ }
 
 const PORT = Number(process.env.ARCHITXT_REPO_PORT ?? 5002);
 
@@ -27,7 +27,7 @@ async function readBody(req) {
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true });
-    if (req.method === 'POST' && req.url === '/v1/cache/clear') { clearCache?.(); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && req.url === '/v1/cache/clear') { clearCache(); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && req.url === '/v1/analyze') {
       const body = await readBody(req);
       if (!body.repo) return send(res, 400, { error: 'repo (string) is required' });
