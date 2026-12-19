@@ -20,8 +20,6 @@ import crypto from 'node:crypto';
 
 const exec = promisify(execFile);
 const MAX_README_BYTES = 750_000;
-const MAX_README_PROMPT_BYTES = Number(process.env.ARCHITXT_REPO_MAX_README_PROMPT_BYTES || 8_192);
-export { MAX_README_PROMPT_BYTES };
 
 // Persistent clone cache. Defaults to a user-writable dir for `npm start`;
 // the Docker image/compose explicitly set ARCHITXT_REPO_REPOS_CACHE_DIR=/repos (named volume).

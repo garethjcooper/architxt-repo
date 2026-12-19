@@ -267,29 +267,6 @@ export async function collectDeterministicFacts(repo, opts = {}) {
   };
 }
 
-const MAX_FACT_LINES = Number(process.env.ARCHITXT_REPO_MAX_FACT_LINES || 400);
-
-/** Render facts as a prompt block. */
-export function formatDeterministicFacts(facts, maxLines = MAX_FACT_LINES) {
-  const lines = [
-    'DETERMINISTIC IMPORTS (pre-computed by the tool via regex scan of import/export/require statements — verified facts, not model output):',
-  ];
-  const shown = facts.internal.slice(0, maxLines);
-  for (const f of shown) {
-    const verb = f.kind === 're-export' ? 're-exports' : f.kind === 'require' ? 'requires' : 'imports';
-    lines.push(`- ${f.from} ${verb} ${f.to}${f.kind === 'dynamic-import' ? ' (dynamic)' : ''}`);
-  }
-  if (facts.internal.length > shown.length) {
-    lines.push(`- … ${facts.internal.length - shown.length} more internal import edges omitted`);
-  }
-  const pkgs = [...new Set(facts.external.map((e) => e.package))].sort();
-  // Cap the package list too — 2000+ packages on a 5K-file repo blow the context.
-  const MAX_PKGS_SHOWN = Number(process.env.ARCHITXT_REPO_MAX_FACT_PACKAGES || 120);
-  const shownPkgs = pkgs.slice(0, MAX_PKGS_SHOWN);
-  lines.push(`External packages imported (${pkgs.length}): ${shownPkgs.join(', ')}${pkgs.length > shownPkgs.length ? `, … ${pkgs.length - shownPkgs.length} more` : ''}`);
-  return lines.join('\n');
-}
-
 /**
  * Zero-dep exported-symbol scan (archify-style anchoring input): a node label
  * backed by a real exported symbol (or its file name) is stable across runs,
@@ -335,73 +312,6 @@ export function extractSymbolFacts(fromPath, content) {
     }
   }
   return [...names];
-}
-
-/**
- * Scan the repo's source files for exported symbols.
- *
- * Symbol facts are purely a function of the repo tree at HEAD, so they are
- * cached in-process keyed by "<path>@<head>" — repeat analyses of the same
- * commit skip all file reads. Cache can be disabled with
- * ARCHITXT_REPO_SYMBOL_CACHE=0/false/off/no (default on).
- *
- * @returns {{byPath: Map<string, string[]>, scannedFiles: number, cache: 'hit'|'miss'}}
- */
-const symbolCache = new Map();
-
-export function resolveSymbolCacheEnabled(requested) {
-  if (typeof requested === 'boolean') return requested;
-  const raw = String(process.env.ARCHITXT_REPO_SYMBOL_CACHE ?? '1').toLowerCase();
-  return !['0', 'false', 'off', 'no'].includes(raw);
-}
-
-export function symbolCacheSize() {
-  return symbolCache.size;
-}
-
-export function clearSymbolCache() {
-  const n = symbolCache.size;
-  symbolCache.clear();
-  return n;
-}
-
-export async function collectSymbolFacts(repo, opts = {}) {
-  const cacheKey = repo?.path && repo?.head ? `${repo.path}@${repo.head}` : null;
-  if (cacheKey && resolveSymbolCacheEnabled(opts.cache)) {
-    const hit = symbolCache.get(cacheKey);
-    if (hit) return { ...hit, cache: 'hit' };
-  }
-  const maxFiles = opts.maxFiles ?? 2000;
-  const symbolBytes = opts.symbolBytes ?? 65536;
-  const byPath = new Map();
-  const files = repo.files.filter((f) => SOURCE_EXT_RE.test(f) || /\.(go|rs|java|c|h|cpp|hpp|cs|rb|php|swift|kt|scala|sh)$/i.test(f)).slice(0, maxFiles);
-  for (const f of files) {
-    const content = await readSourceFile(repo, f);
-    if (content == null) continue;
-    const symbols = await extractSymbols(f, content.slice(0, symbolBytes));
-    if (symbols.length) byPath.set(f, symbols);
-  }
-  const result = { byPath, scannedFiles: files.length, cache: 'miss' };
-  if (cacheKey && resolveSymbolCacheEnabled(opts.cache)) symbolCache.set(cacheKey, { byPath, scannedFiles: files.length });
-  return result;
-}
-
-const MAX_SYMBOL_LINES = Number(process.env.ARCHITXT_REPO_MAX_SYMBOL_LINES || 300);
-
-/** Render symbol facts as a prompt block. */
-export function formatSymbolIndex(facts, maxLines = MAX_SYMBOL_LINES) {
-  const entries = [...facts.byPath.entries()];
-  const lines = [
-    'SYMBOL INDEX (pre-computed by the tool via regex scan of export statements — verified facts, not model output):',
-  ];
-  const shown = entries.slice(0, maxLines);
-  for (const [path, symbols] of shown) {
-    lines.push(`- ${path}: ${symbols.join(', ')}`);
-  }
-  if (entries.length > shown.length) {
-    lines.push(`- … ${entries.length - shown.length} more files omitted`);
-  }
-  return lines.join('\n');
 }
 
 const ENV_KEY_RE = /\b(?:process\.env\.|os\.environ\[|getenv\(|getEnv\()\s*['"]?([A-Z][A-Z0-9_]*(?:URL|URI|HOST|ENDPOINT|PORT|BASE_URL|API_KEY|TOKEN|ADDR|DSN)[A-Z0-9_]*)['"]?/g;

@@ -46,12 +46,6 @@ with `explanation: null`.
 | `ARCHITXT_REPO_REPOS_FETCH_INTERVAL_MS` | `60000` | re-fetch interval for cached clones |
 | `ARCHITXT_REPO_TS_PARSER` | `1` | tree-sitter AST parsing on/off |
 | `ARCHITXT_REPO_TS_GRAMMAR_DIR` | bundled | tree-sitter grammar dir override |
-| `ARCHITXT_REPO_SYMBOL_CACHE` | `1` | symbol cache on/off |
-| `ARCHITXT_REPO_MAX_FACT_LINES` | `400` | cap on fact lines |
-| `ARCHITXT_REPO_MAX_FACT_PACKAGES` | `120` | cap on packages shown |
-| `ARCHITXT_REPO_MAX_SYMBOL_LINES` | `300` | cap on symbol lines |
-| `ARCHITXT_REPO_MAX_README_PROMPT_BYTES` | `8192` | README size cap for LLM prompt |
-| `ARCHITXT_REPO_LOG_CONFIG` | `1` | log config report at startup |
 
 ## Pipeline
 
