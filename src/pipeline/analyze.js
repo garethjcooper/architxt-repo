@@ -49,11 +49,12 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   const linkFacts = [];
   for (const c of callSites) linkFacts.push({ from: c.from, to: c.target, kind: c.kind === 'http' ? 'call' : 'data', label: c.label, evidence: [{ file: c.from, line: 0, text: c.label }] });
   const locOf = new Map();
-  for (const f of repo.files) {
+  const SRC_RE = /\.(mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|c|h|cpp|hpp|cs|rb|php|swift|kt|scala)$/i;
+  for (const f of repo.files.filter((f) => SRC_RE.test(f))) {
     try { locOf.set(f, readSourceFileSync(repo, f)?.split('\n').length ?? 0); } catch { locOf.set(f, 0); }
   }
   const facts = {
-    files: [...new Set([...det.internal.map((i) => i.from), ...det.internal.map((i) => i.to)])].map((p) => ({ path: p, loc: locOf.get(p) ?? 0 })),
+    files: repo.files.filter((f) => locOf.has(f)).map((p) => ({ path: p, loc: locOf.get(p) ?? 0 })),
     imports: det.internal.map((i) => ({ from: i.from, to: i.to, line: 0, text: '', kind: i.kind })),
     links: linkFacts,
     externals: extNodes,

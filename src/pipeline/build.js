@@ -23,7 +23,19 @@ const push = (map, key, value) => {
 /**
  * @param facts { files: [{path,loc}], imports: [{from,to,line,text,toKind}], links?: [], externals?: [{id,name,desc}], unresolvedImports?, source? }
  */
+const SOURCE_RE = /\.(mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|c|h|cpp|hpp|cs|rb|php|swift|kt|scala)$/i;
+// tests, specs, fixtures, mocks, generated, vendored, .d.ts, build output — not product components
+const NON_PRODUCT = new RegExp([
+  '(?:^|\\/)(?:test|tests|__tests__|spec|specs|e2e|fixtures?|mocks?)(?:\\/|$)',
+  '\\.(?:test|spec|mock|integration|generated|gen|bench)\\.',
+  '\\.d\\.[cm]?ts$',
+  '(?:^|\\/)(?:dist|build|out|coverage|vendor|node_modules|__pycache__|docs_src)(?:\\/|$)',
+  '\\.(?:test|spec)\\.[^.]+$',
+].join('|'), 'i');
+
 export function buildMap(facts, overlay = {}) {
+  const allPaths = facts.files.map((f) => f.path);
+  facts = { ...facts, files: facts.files.filter((f) => SOURCE_RE.test(f.path) && !NON_PRODUCT.test(f.path)) };
   const nodes = Object.create(null);
   const alias = new Map();
   const loc = new Map();
@@ -177,7 +189,7 @@ export function buildMap(facts, overlay = {}) {
   for (const i of facts.imports) {
     const dir = i.to.replace(/\/$/, '');
     const to = i.toKind === 'dir' ? (dir === '' || dir === '.' ? 'root' : alias.get(dir)) : nodes[i.to]?.kind === 'file' ? i.to : undefined;
-    if (nodes[i.from]?.kind !== 'file' || !to) { unresolved++; continue; }
+    if (nodes[i.from]?.kind !== 'file' || !to) continue; // endpoint not a drawn box: not an error, just not drawn
     if (to === i.from) continue;
     const key = `${i.from}\0${to}`;
     const link = grouped.get(key) ?? grouped.set(key, { from: i.from, to, kind: 'import', evidence: [] }).get(key);

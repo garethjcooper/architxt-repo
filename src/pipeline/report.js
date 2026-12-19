@@ -23,10 +23,13 @@ export function compileStructuredReport(model, { maxBlocks = 12 } = {}) {
   }
   lines.push('', '## Relationships', '', '| From | Relationship | To | Evidence |', '|---|---|---|---|');
   // aggregate file-level links up to their nearest visible box (top-level comps + Outside services)
-  const topIds = new Set(topComponents(model, maxBlocks).map((n) => n.id));
+  // aggregate down to a readable depth: top-level parts plus one level into each
+  const topComps = topComponents(model, maxBlocks);
+  const visibleIds = new Set([model.root, ...topComps.map((n) => n.id)]);
+  for (const n of topComps) for (const c of n.children ?? []) visibleIds.add(c);
   const repOf = (id) => {
     let at = id;
-    while (at && at !== model.root && !topIds.has(at)) at = model.nodes[at]?.parent;
+    while (at && at !== model.root && !visibleIds.has(at)) at = model.nodes[at]?.parent;
     return at ?? id;
   };
   const agg = new Map();
