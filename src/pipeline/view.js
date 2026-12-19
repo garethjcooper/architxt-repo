@@ -64,7 +64,7 @@ export function presets(model, maxBlocks = 12) {
     if (visible(model, openTo(model, d)).length > BUDGET) break;
     fit = d;
   }
-  return { overview, detailed, everything: openTo(model, Math.max(fit, 1)) };
+  return { overview, detailed, everything: openTo(model, Math.max(fit, 1)), all: openTo(model, deepest) };
 }
 
 /** Nearest visible ancestor of a node. */
