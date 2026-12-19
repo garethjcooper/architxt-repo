@@ -36,6 +36,7 @@ with `explanation: null`.
 | Env var | Default | Meaning |
 |---|---|---|
 | `ARCHITXT_REPO_PORT` | `5002` | listen port |
+| `ARCHITXT_REPO_LOG_LEVEL` | `info` | `debug` adds verbose stage logging |
 | `ARCHITXT_REPO_LLM` | `0` (off) | `1` enables the explanation pass |
 | `ARCHITXT_REPO_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
 | `ARCHITXT_REPO_LLM_API_KEY` | — | API key (required when LLM on) |
