@@ -116,3 +116,40 @@ test('analyzeRepository: LLM-free run produces structured report with null expla
   assert.equal(res.explanation, null);
   assert.ok(res.stats.head !== undefined || res.stats.files >= 0);
 });
+
+import { presets, aggregate, visible } from '../src/pipeline/view.js';
+import { compileStructuredReport } from '../src/pipeline/report.js';
+
+test('presets: overview shows only top-level parts; detailed opens one level', () => {
+  const model = buildMap({
+    files: ['a/x.js', 'a/y.js', 'b/z.js'].map((p) => ({ path: p, loc: 1 })),
+    imports: [{ from: 'a/x.js', to: 'b/z.js', line: 1, text: '' }],
+    source: { repo: 'x' },
+  });
+  const p = presets(model, 12);
+  for (const depth of ['overview', 'detailed', 'everything']) {
+    const r = compileStructuredReport(model, { depth });
+    assert.ok(r.includes('## Components'));
+    assert.ok(r.includes('## Relationships'));
+  }
+  assert.ok(visible(model, p.detailed).length >= visible(model, p.overview).length);
+});
+
+test('aggregate: links merge at LCA with counts and both-directions label', () => {
+  const model = buildMap({
+    files: ['a/x.js', 'a/y.js', 'b/z.js', 'b/w.js', 'c/q.js', 'd/r.js'].map((p) => ({ path: p, loc: 1 })),
+    imports: [
+      { from: 'a/x.js', to: 'b/z.js', line: 1, text: '' },
+      { from: 'a/y.js', to: 'b/z.js', line: 2, text: '' },
+      { from: 'b/w.js', to: 'a/x.js', line: 3, text: '' },
+    ],
+    source: { repo: 'x' },
+  });
+  // 4 parts -> overview keeps them shut, so file links aggregate to a<->b
+  const { edges } = aggregate(model, presets(model, 12).overview);
+  assert.ok(edges.length >= 1);
+  const ab = edges.find((e) => (e.from === 'a' && e.to === 'b') || (e.from === 'b' && e.to === 'a'));
+  assert.ok(ab, 'a<->b edge exists');
+  assert.equal(ab.count, 3);
+  assert.equal(ab.both, true);
+});

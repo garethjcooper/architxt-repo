@@ -41,11 +41,14 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   const envKeys = await collectEnvKeys(repo).catch(() => []);
   const envRefs = await collectEnvKeyRefs(repo).catch(() => []);
   const externals = buildExternalNodes(det, envKeys, internalModules);
+  // node builtins are not architecture externals — drop them from the map
+  const BUILTIN = /^node:/;
+  const filteredExternals = externals.filter((x) => !BUILTIN.test(x.label));
   const callSites = await collectCallSiteFacts(repo, det).catch(() => []);
   const surface = await collectSurfaceFacts(repo, det).catch(() => null);
 
   // facts for the OFK-style builder
-  const extNodes = externals.map((x) => ({ id: x.id, name: x.label, desc: x.type }));
+  const extNodes = filteredExternals.map((x) => ({ id: x.id, name: x.label, desc: x.type }));
   const linkFacts = [];
   for (const c of callSites) linkFacts.push({ from: c.from, to: c.target, kind: c.kind === 'http' ? 'call' : 'data', label: c.label, evidence: [{ file: c.from, line: 0, text: c.label }] });
   const locOf = new Map();
@@ -63,7 +66,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   const model = buildMap(facts);
   onProgress('map', { nodes: Object.keys(model.nodes).length, links: model.links.length });
 
-  const structured = compileStructuredReport(model, { maxBlocks: options.maxBlocks ?? 12 });
+  const structured = compileStructuredReport(model, { maxBlocks: options.maxBlocks ?? 12, depth: options.depth ?? 'overview' });
 
   let explanation = null;
   if (llmEnabled(options.explain)) {

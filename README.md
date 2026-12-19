@@ -26,7 +26,7 @@ with `explanation: null`.
 
 ## API
 
-- `POST /v1/analyze` — `{ repo, maxBlocks?, explain? }`
+- `POST /v1/analyze` — `{ repo, maxBlocks?, depth?: overview|detailed|everything, explain? }`
   → `{ structured, surface, explanation, ... }`
 - `POST /v1/cache/clear` — clear the repo cache
 - `GET /healthz`

@@ -1,54 +1,46 @@
 /**
  * report.js — renders a buildMap model as the architxt structured report.
- * Same shape as gds: one Components table + Relationships table.
+ *
+ * Graph version: the Components table lists every visible grouping box at the
+ * requested depth (parts, folders, fold groups, more boxes, externals), the
+ * Relationships table aggregates file-level links to LCA box-level edges with
+ * counts and evidence — the same shape OFK's map produces as tables.
+ *
+ * depth: 'overview' (top-level parts), 'detailed' (parts + 1 level),
+ * 'everything' (as deep as the box budget allows).
  */
 
 import { compare } from './fold.js';
+import { presets, visible, aggregate, depthOf } from './view.js';
 
-/** Collapse the box tree to at most maxBlocks top-level components. */
-function topComponents(model, maxBlocks) {
-  const root = model.nodes[model.root];
-  const kids = root.children.map((id) => model.nodes[id]).sort((a, b) => (b.files * 100 + b.loc) - (a.files * 100 + a.loc) || compare(a.id, b.id));
-  const kept = kids.slice(0, Math.max(1, maxBlocks));
-  return kept;
-}
+const DEPTHS = ['overview', 'detailed', 'everything'];
 
-export function compileStructuredReport(model, { maxBlocks = 12 } = {}) {
-  const lines = [];
-  lines.push('## Components', '', '| Subsystem | Component | Representative path |', '|---|---|---|');
-  for (const node of topComponents(model, maxBlocks)) {
-    const subsys = node.kind === 'external' ? '(external)' : (node.path ?? node.id);
-    const rep = node.kind === 'file' ? `\`${node.path}\`` : (node.children.find((c) => model.nodes[c].kind === 'file') ? `\`${model.nodes[node.children.find((c) => model.nodes[c].kind === 'file')].path}\`` : '—');
-    lines.push(`| ${subsys} | **${node.name}** | ${rep} |`);
-  }
-  lines.push('', '## Relationships', '', '| From | Relationship | To | Evidence |', '|---|---|---|---|');
-  // aggregate file-level links up to their nearest visible box (top-level comps + Outside services)
-  // aggregate down to a readable depth: top-level parts plus one level into each
-  const topComps = topComponents(model, maxBlocks);
-  const visibleIds = new Set([model.root, ...topComps.map((n) => n.id)]);
-  for (const n of topComps) for (const c of n.children ?? []) visibleIds.add(c);
-  const repOf = (id) => {
-    let at = id;
-    while (at && at !== model.root && !visibleIds.has(at)) at = model.nodes[at]?.parent;
-    return at ?? id;
-  };
-  const agg = new Map();
-  for (const l of model.links) {
-    const from = repOf(l.from), to = repOf(l.to);
-    if (from === to) continue;
-    const key = `${from}\0${to}\0${l.label ?? l.kind}`;
-    const e = agg.get(key) ?? agg.set(key, { from, to, kind: l.label ?? l.kind, n: 0, ev: l.evidence[0] }).get(key);
-    e.n++;
-  }
-  const rows = [...agg.values()].sort((a, b) => b.n - a.n || compare(a.from, b.from) || compare(a.to, b.to));
+export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overview' } = {}) {
+  const expanded = presets(model, maxBlocks)[DEPTHS.includes(depth) ? depth : 'overview'];
+  const shown = visible(model, expanded);
   const nameOf = (id) => model.nodes[id]?.name ?? id;
-  let shown = 0;
-  for (const e of rows) {
-    const ev = e.ev;
-    lines.push(`| **${nameOf(e.from)}** | ${e.kind}${e.n > 1 ? ` (${e.n})` : ''} | **${nameOf(e.to)}** | ${ev ? `\`${ev.file}\`` : '—'} |`);
-    shown++;
-    if (shown >= 100) { lines.push('| … | | | |'); break; }
+  const lines = [];
+
+  lines.push('## Components', '', '| Subsystem | Component | Kind | Files | LOC | Representative path |', '|---|---|---|---|---|---|');
+  const parentName = (n) => (n.parent && n.parent !== model.root ? nameOf(n.parent) : '(root)');
+  for (const id of shown.sort((a, b) => depthOf(model, a) - depthOf(model, b) || compare(a, b))) {
+    const n = model.nodes[id];
+    const rep = n.kind === 'file' ? `\`${n.path}\`` : (n.children?.find((c) => model.nodes[c].kind === 'file') ? `\`${model.nodes[n.children.find((c) => model.nodes[c].kind === 'file')].path}\`` : '—');
+    const subsys = n.kind === 'external' ? '(external)' : parentName(n);
+    lines.push(`| ${subsys} | **${n.name}** | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${rep} |`);
   }
-  if (!shown) lines.push('| (none) | | | |');
+
+  lines.push('', '## Relationships', '', '| From | Relationship | To | Count | Evidence |', '|---|---|---|---|---|');
+  const { edges } = aggregate(model, expanded);
+  const rows = edges.sort((a, b) => b.count - a.count || compare(a.key, b.key));
+  let shownEdges = 0;
+  for (const e of rows) {
+    const label = e.both ? `${e.forward} ⇄ ${e.reverse}` : `${e.count}`;
+    const ev = e.evidence[0];
+    lines.push(`| **${nameOf(e.from)}** | ${e.kind} | **${nameOf(e.to)}** | ${label} | ${ev ? `\`${ev.file}${ev.line ? ':' + ev.line : ''}\`` : '—'} |`);
+    shownEdges++;
+    if (shownEdges >= 200) { lines.push('| … | | | | |'); break; }
+  }
+  if (!shownEdges) lines.push('| (none) | | | | |');
   return lines.join('\n');
 }
