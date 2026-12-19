@@ -3,7 +3,7 @@
  *
  * DETERMINISTIC (pure function of repo HEAD, no LLM):
  *   repo-read -> facts (AST+regex scanner) -> buildMap (OFK-style tree)
- *   -> externals/callsites attached -> report (table/mermaid)
+ *   -> externals/callsites attached -> report (table)
  *
  * OPTIONAL LLM (off unless explain=true or ARCHITXT_REPO_LLM=1):
  *   one explanation paragraph. Never decides structure.

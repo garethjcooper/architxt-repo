@@ -26,7 +26,7 @@ with `explanation: null`.
 
 ## API
 
-- `POST /v1/analyze` — `{ repo, outputFormat?, maxBlocks?, level?, explain? }`
+- `POST /v1/analyze` — `{ repo, maxBlocks?, explain? }`
   → `{ structured, surface, explanation, ... }`
 - `POST /v1/cache/clear` — clear the repo cache
 - `GET /healthz`
@@ -38,6 +38,6 @@ repo-read → scanner (tree-sitter AST, 36 langs, regex fallback)
   → deterministic facts (imports incl. dotted/package resolution, symbols, env)
   → grouping (OFK-style folder tree + per-box budget + Louvain folding + more-box)
   → externals (packages, hosts, env-derived services) + callsites
-  → report (table / mermaid)
+  → report (table)
   → [optional] LLM explanation paragraph
 ```
