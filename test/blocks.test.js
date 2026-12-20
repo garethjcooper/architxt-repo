@@ -177,6 +177,29 @@ test('enforceReferentialIntegrity rewrites dangling labels through the block reg
   assert.equal(out.routes[1].component, null);
 });
 
+test('vendor table: DynamoDB no longer fires on bare aws-sdk/boto3; hosting platforms + new vendors classify', () => {
+  const blocks = detectBlocks({
+    externalImports: [
+      { from: 'server/a.js', package: 'aws-sdk' },          // generic AWS only, NOT DynamoDB
+      { from: 'server/b.js', package: '@aws-sdk/client-dynamodb' }, // DynamoDB
+      { from: 'server/c.js', package: 'resend' },
+    ],
+    envKeys: [], schemes: [],
+    urls: [
+      { host: 'api.resend.com', evidencePath: 'server/mail.js' },
+      { host: 'my-app.vercel.app', evidencePath: 'README.md' },
+      { host: 'api.anthropic.com', evidencePath: 'server/llm.js' },
+    ],
+    containers: [], frameworks: [], routesByPart: new Map(), componentOf: (f) => f.split('/')[0], listenFiles: [],
+  });
+  const dyn = blocks.find((b) => b.name === 'DynamoDB');
+  assert.ok(dyn && dyn.signals.includes('import'), 'DynamoDB via client-dynamodb pkg');
+  assert.ok(!blocks.some((b) => b.name === 'AWS' && b.signals.includes('import') && b.evidence.some((e) => e.includes('aws-sdk') && !e.includes('S3'))), 'bare aws-sdk does not create DynamoDB');
+  assert.ok(blocks.some((b) => b.name === 'Resend' && b.confidence === 'confirmed'), 'Resend url+SDK concordance confirmed');
+  assert.ok(blocks.some((b) => b.name === 'Hosted on Vercel'), 'hosting platform suffix detected');
+  assert.ok(blocks.some((b) => b.name === 'Anthropic'), 'existing vendor still works');
+});
+
 test('analyzeRepository end-to-end on a synthetic repo', async () => {
   const dir = tmpRepo({
     'package.json': JSON.stringify({ name: 'demo', workspaces: ['server'] }),

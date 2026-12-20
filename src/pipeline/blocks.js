@@ -53,7 +53,7 @@ const DATASTORES = [
     images: ['elasticsearch', 'docker.elastic.co/elasticsearch/elasticsearch'],
     env: [/^ELASTICSEARCH/, /^ES_URL/] },
   { name: 'DynamoDB', kind: 'database',
-    pkgs: ['@aws-sdk/client-dynamodb', 'aws-sdk', 'boto3'],
+    pkgs: ['@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb'],  // NOT bare aws-sdk/boto3 — those mean any AWS service
     schemes: [],
     images: ['amazon/dynamodb-local'],
     env: [/^DYNAMODB/, /^AWS_REGION/] },
@@ -138,21 +138,67 @@ const VENDORS = [
   [/\.stripe\.com$|^api\.stripe\.com$/, 'Stripe', ['@stripe/stripe-node', 'stripe']],
   [/\.openai\.com$|^api\.openai\.com$/, 'OpenAI', ['openai']],
   [/anthropic\.com$/, 'Anthropic', ['@anthropic-ai/sdk']],
+  [/api\.mistral\.ai$|mistral\.ai$/, 'Mistral AI', ['@mistralai/mistralai', 'mistralai']],
+  [/api\.groq\.com$|groq\.com$/, 'Groq', ['groq-sdk']],
   [/\.supabase\.co$/, 'Supabase', ['@supabase/supabase-js', 'supabase']],
+  [/connect\.psdb\.cloud$|planetscale/, 'PlanetScale', ['@planetscale/database']],
+  [/\.neon\.tech$/, 'Neon', ['@neondatabase/serverless']],
+  [/\.upstash\.io$/, 'Upstash', ['@upstash/redis', '@upstash/qstash']],
   [/sendgrid\.com$/, 'SendGrid', ['@sendgrid/mail', 'sendgrid']],
+  [/api\.resend\.com$|resend\.com$/, 'Resend', ['resend']],
+  [/api\.postmarkapp\.com$|postmark/, 'Postmark', ['postmark']],
+  [/mailgun\.org$|mailgun\.net$/, 'Mailgun', ['mailgun.js']],
   [/twilio\.com$/, 'Twilio', ['twilio']],
-  [/\.amazonaws\.com$/, 'AWS', ['aws-sdk', 'boto3', '@aws-sdk/client-s3']],
-  [/googleapis\.com$/, 'Google APIs', ['googleapis', '@google-cloud/storage']],
+  [/\.amazonaws\.com$/, 'AWS', ['aws-sdk', 'boto3', '@aws-sdk/']],
+  [/s3[.-].*\.amazonaws\.com$|\.s3\.amazonaws\.com$/, 'AWS S3', ['@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner', 'boto3']],
+  [/\.azure\.com$|\.azurewebsites\.net$|\.database\.windows\.net$/, 'Azure', ['@azure/', 'azure-']],
+  [/\.cloud\.google\.com$|googleapis\.com$/, 'Google Cloud', ['googleapis', '@google-cloud/', 'firebase-admin', 'firebase']],
+  [/firebaseio\.com$|\.firebaseapp\.com$/, 'Firebase', ['firebase', 'firebase-admin']],
   [/huggingface\.co$/, 'Hugging Face', ['huggingface', '@huggingface/inference']],
   [/slack\.com$/, 'Slack', ['@slack/web-api']],
   [/api\.github\.com$|^github\.com\/api/, 'GitHub API', ['@octokit/rest', 'octokit']],
+  [/api\.notion\.com$|notion\.so$/, 'Notion', ['@notionhq/client']],
+  [/api\.linear\.app$|linear\.app$/, 'Linear', ['@linear/sdk']],
+  [/api\.airtable\.com$|airtable\.com$/, 'Airtable', ['airtable']],
+  [/api\.algolia(net|lia)\.com$|algolia/, 'Algolia', ['algoliasearch', '@algolia/']],
+  [/sentry\.io$|\.sentry\.io$/, 'Sentry', ['@sentry/node', '@sentry/nextjs', '@sentry/browser', 'sentry-sdk']],
+  [/\.datadoghq\.(com|eu)$|datadoghq\.com$/, 'Datadog', ['dd-trace', 'datadog']],
+  [/grafana\.net$|grafana\.com$/, 'Grafana Cloud', ['@grafana/faro'] ],
   [/pinecone\.io$/, 'Pinecone', ['@pinecone-database/pinecone']],
   [/qdrant\.tech$/, 'Qdrant', ['qdrant-client']],
+  [/weaviate\.io$/, 'Weaviate', ['weaviate-ts-client', 'weaviate-client']],
   [/api\.replicate\.com$|replicate\.com$/, 'Replicate', ['replicate']],
+  [/chroma/, 'Chroma', ['chromadb']],
+  [/api\.clerk\.com$|clerk\.com$|\.accounts\.dev$/, 'Clerk', ['@clerk/nextjs', '@clerk/clerk-sdk-node']],
+  [/auth0\.com$/, 'Auth0', ['auth0', '@auth0/nextjs-auth0']],
+  [/api\.cloudinary\.com$|cloudinary\.com$/, 'Cloudinary', ['cloudinary']],
+  [/api\.segment\.io$|segment\.io$/, 'Segment', ['@segment/analytics-node']],
+  [/api\.amplitude\.com$|amplitude\.com$/, 'Amplitude', ['@amplitude/']],
+  [/api\.posthog\.com$|posthog\.com$/, 'PostHog', ['posthog-js', 'posthog-node']],
+  [/api\.mixpanel\.com$|mixpanel\.com$/, 'Mixpanel', ['mixpanel']],
+  [/api\.intercom\.io$|intercom\.com$/, 'Intercom', ['intercom-client']],
+  [/api\.zendesk\.com$|zendesk\.com$/, 'Zendesk', ['node-zendesk']],
+  [/api\.dropbox\.com$|dropbox\.com$/, 'Dropbox', ['dropbox']],
+  [/api\.pusher\.com$|pusher/, 'Pusher', ['pusher', 'pusher-js']],
+  [/ably/, 'Ably', ['ably']],
+  [/vercel\.com$|\.vercel\.app$/, 'Vercel', ['@vercel/', 'vercel']],
+  [/workers\.cloudflare\.com$|api\.cloudflare\.com$/, 'Cloudflare Workers', ['wrangler', 'cloudflare']],
   [/gotenberg/, 'Gotenberg', []],
   [/docling/, 'Docling', ['docling']],
   [/meilisearch/, 'Meilisearch', ['meilisearch']],
   [/mongodb\.net$/, 'MongoDB Atlas', []],
+];
+
+// Generic hosting-platform suffixes → deployment target block (the app's own
+// host is often unknown; these reveal where it runs).
+const HOSTING_PLATFORMS = [
+  [/\.vercel\.app$/, 'Vercel'],
+  [/\.herokuapp\.com$/, 'Heroku'],
+  [/\.onrender\.com$/, 'Render'],
+  [/\.fly\.dev$/, 'Fly.io'],
+  [/\.netlify\.app$/, 'Netlify'],
+  [/\.pages\.dev$/, 'Cloudflare Pages'],
+  [/\.workers\.dev$/, 'Cloudflare Workers'],
 ];
 
 const SCHEME_KIND = {
@@ -325,6 +371,10 @@ export function detectBlocks(input) {
       add('external-service', name, 'url', null, `${host} in ${u.evidencePath}`);
       if (sdkHit) add('external-service', name, 'import', null, `${sdkHit} SDK imported`);
     }
+    // generic hosting platform suffix → deployment target (external-service)
+    for (const [re, name] of HOSTING_PLATFORMS) {
+      if (re.test(host)) add('external-service', `Hosted on ${name}`, 'url', null, `${host} in ${u.evidencePath}`);
+    }
   }
 
   const out = [...blocks.values()].map((b) => ({
@@ -404,6 +454,7 @@ export function buildPackageIndex() {
 export function buildHostIndex() {
   const map = new Map();
   for (const [re, name] of VENDORS) map.set(re, `vendor:${name}`);
+  for (const [re, name] of HOSTING_PLATFORMS) map.set(re, `vendor:Hosted on ${name}`);
   return map;
 }
 
