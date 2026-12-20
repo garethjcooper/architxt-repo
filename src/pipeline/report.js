@@ -39,11 +39,18 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
     }
   } else {
     lines.push('## Components', '', '| Subsystem | Component | Tech | Kind | Files | LOC | Representative path |', '|---|---|---|---|---|---|---|');
-    const parentName = (n) => (n.parent && n.parent !== model.root ? nameOf(n.parent) : '(root)');
+    // full ancestor chain as the subsystem label, so same-named children of
+    // different parts are distinguishable (e.g. architxt-docs/scripts vs scripts)
+    const chainOf = (id) => {
+      const parts = [];
+      let at = id;
+      while (at && at !== model.root) { parts.unshift(nameOf(at)); at = model.nodes[at]?.parent; }
+      return parts.join(' / ');
+    };
     for (const id of shown.sort((a, b) => depthOf(model, a) - depthOf(model, b) || compare(a, b))) {
       const n = model.nodes[id];
       const rep = n.kind === 'file' ? `\`${n.path}\`` : (n.children?.find((c) => model.nodes[c].kind === 'file') ? `\`${model.nodes[n.children.find((c) => model.nodes[c].kind === 'file')].path}\`` : '—');
-      const subsys = n.kind === 'external' ? '(external)' : parentName(n);
+      const subsys = n.kind === 'external' ? '(external)' : (n.parent && n.parent !== model.root ? chainOf(n.parent) : '(root)');
       const tech = n.kind === 'part' && n.tech ? n.tech : '';
       lines.push(`| ${subsys} | **${n.name}** | ${tech} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${rep} |`);
     }

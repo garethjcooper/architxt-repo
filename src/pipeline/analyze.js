@@ -89,9 +89,11 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   const envKeys = await collectEnvKeys(repo).catch(() => []);
   const envRefs = await collectEnvKeyRefs(repo).catch(() => []);
   const externals = buildExternalNodes(det, envKeys, internalModules);
-  // node builtins are not architecture externals — drop them from the map
-  const BUILTIN = /^node:/;
-  const filteredExternals = externals.filter((x) => !BUILTIN.test(x.label));
+  // node builtins are not architecture externals — drop them (both `node:fs`
+  // and bare `fs` forms), and so are tsconfig path aliases like `@/…`
+  const BUILTIN_MODS = new Set((await import('node:module')).builtinModules);
+  const BUILTIN = (label) => /^node:/.test(label) || BUILTIN_MODS.has(label) || /^@\//.test(label);
+  const filteredExternals = externals.filter((x) => !BUILTIN(x.label));
   const callSites = await collectCallSiteFacts(repo, det).catch(() => []);
   const surface = await collectSurfaceFacts(repo, det).catch(() => null);
 
