@@ -67,7 +67,7 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
       const subsys = n.kind === 'external' ? '(external)' : (n.parent && n.parent !== model.root ? chainOf(n.parent) : '(root)');
       const tech = n.kind === 'part' && n.tech ? n.tech : '';
       const imports = (n.kind === 'external' || n.kind === 'group') && n.imports != null ? n.imports : '';
-      lines.push(`| ${subsys} | **${n.name}** | ${tech} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${imports} | ${contentOf(n)} |`);
+      lines.push(`| ${subsys} | ${n.name} | ${tech} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${imports} | ${contentOf(n)} |`);
     }
   }
 
@@ -78,7 +78,7 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
   for (const e of rows) {
     const label = e.both ? `${e.forward} ⇄ ${e.reverse}` : `${e.count}`;
     const ev = e.evidence[0];
-    lines.push(`| **${nameOf(e.from)}** | ${e.kind} | **${nameOf(e.to)}** | ${label} | ${ev ? `\`${ev.file}${ev.line ? ':' + ev.line : ''}\`` : '—'} |`);
+    lines.push(`| ${nameOf(e.from)} | ${e.kind} | ${nameOf(e.to)} | ${label} | ${ev ? `\`${ev.file}${ev.line ? ':' + ev.line : ''}\`` : '—'} |`);
     shownEdges++;
     if (shownEdges >= 200) { lines.push('| … | | | | |'); break; }
   }
