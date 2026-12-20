@@ -31,13 +31,49 @@ export function llmEnabled(requested) {
 
 /** Manifest-derived info per top-level part dir: display name + tech label. */
 async function techMap(repo) {
-  const topDirs = [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.')))];
   const out = {};
-  await Promise.all(topDirs.map(async (d) => {
-    const m = await manifestForDir(repo.path, d).catch(() => null);
-    if (m) out[d] = m;
-  }));
+  for (const unit of await workspaceUnits(repo)) out[unit.dir] = unit.manifest;
   return out;
+}
+
+/**
+ * OFK-style unit discovery: enumerate workspace packages from the root
+ * package.json `workspaces` globs (e.g. ["packages/*", "server", "ui"]).
+ * Each workspace package becomes its own top-level unit addressed by its
+ * real dir (packages/aql, server, ui); non-workspace top-level dirs still
+ * appear as units. Returns [{ dir, manifest: {name, rawName, tech} }].
+ */
+export async function workspaceUnits(repo) {
+  const rootPkgText = await (async () => {
+    try { return (await import('node:fs')).readFileSync((await import('node:path')).join(repo.path, 'package.json'), 'utf8'); }
+    catch { return null; }
+  })();
+  let globs = [];
+  if (rootPkgText) {
+    try {
+      const w = JSON.parse(rootPkgText).workspaces;
+      globs = Array.isArray(w) ? w : (w?.packages ?? []);
+    } catch { /* not a workspace root */ }
+  }
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const units = new Map(); // dir -> manifest
+  const expand = (g) => {
+    if (!g.includes('*')) { if (fs.existsSync(path.join(repo.path, g))) return [g]; return []; }
+    const base = g.split('*')[0].replace(/\/$/, '');
+    try {
+      return fs.readdirSync(path.join(repo.path, base || '.')).filter((d) => !d.startsWith('.')).map((d) => `${base}/${d}`.replace(/^\//, ''));
+    } catch { return []; }
+  };
+  for (const g of globs.flatMap(expand)) {
+    const m = await manifestForDir(repo.path, g).catch(() => null);
+    if (m) units.set(g, m);
+  }
+  // any remaining top-level dirs that aren't workspace units
+  for (const d of [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.')))]) {
+    if (!units.has(d)) units.set(d, await manifestForDir(repo.path, d).catch(() => null));
+  }
+  return [...units.entries()].map(([dir, manifest]) => ({ dir, manifest }));
 }
 
 export async function analyzeRepository(repoRef, options = {}, onProgress = () => {}) {
@@ -64,24 +100,30 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   // OFK-style: per-external-package edges from the importing top-level dir to the
   // external node, so overview shows part -> Outside services arrows.
   const labelByPkg = new Map(filteredExternals.map((x) => [x.label, x.id]));
-  const topOf = (f) => f.split('/')[0];
+  const wu = await workspaceUnits(repo);
+  const unitDirOf = (f) => {
+    let best = f.split('/')[0];
+    for (const u of wu) if (f === u.dir || f.startsWith(u.dir + '/')) { if (u.dir.length > best.length || !f.startsWith(best + '/')) best = u.dir; }
+    return best;
+  };
   const pkgUse = new Map();
   for (const e of det.external) {
     const extId = labelByPkg.get(e.package);
     if (!extId) continue; // internal module or node builtin
-    const t = topOf(e.from);
+    const t = unitDirOf(e.from);
     if (!pkgUse.has(extId)) pkgUse.set(extId, new Map());
     const m = pkgUse.get(extId);
     m.set(t, (m.get(t) ?? 0) + 1);
   }
   // Map workspace-internal packages (@architxt/aql) to the collapsed folder node
   // that stands for their code (packages/aql/src), so overview draws
-  // server/ -> packages/ arrows via representative() instead of vanishing.
+  // server/ -> aql arrows via representative() instead of vanishing.
   const internalByPkg = new Map();
   for (const p of det.external.map((e) => e.package)) {
     const head = p.startsWith('@') ? p.split('/')[1] : p.split('/')[0];
     if (!internalModules.has(head)) continue;
-    internalByPkg.set(p, `packages/${head}/src`);
+    const unit = wu.find((u) => (u.manifest?.rawName ?? u.manifest?.name) === head || u.dir === `packages/${head}` || u.dir.endsWith(`/${head}`));
+    internalByPkg.set(p, unit ? `${unit.dir}/src` : `packages/${head}/src`);
   }
   const linkFacts = [];
   for (const c of callSites) linkFacts.push({ from: c.from, to: c.target, kind: c.kind === 'http' ? 'call' : 'data', label: c.label, evidence: [{ file: c.from, line: 0, text: c.label }] });
@@ -104,6 +146,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     links: linkFacts,
     externals: extNodes,
     tech: await techMap(repo),
+    units: wu.map((u) => ({ dir: u.dir, name: u.manifest?.name ?? null, tech: u.manifest?.tech ?? null })),
     source: { repo: repoRef, head: repo.head },
   };
   const model = buildMap(facts);

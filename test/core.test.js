@@ -153,3 +153,25 @@ test('aggregate: links merge at LCA with counts and both-directions label', () =
   assert.equal(ab.count, 3);
   assert.equal(ab.both, true);
 });
+
+test('buildMap: workspace units become named top-level parts (OFK discovery)', () => {
+  const model = buildMap({
+    files: ['packages/aql/src/index.js', 'packages/em/src/index.js', 'server/api.js', 'ui/page.js', 'scripts/x.js'].map((p) => ({ path: p, loc: 1 })),
+    imports: [{ from: 'server/api.js', to: 'packages/aql/src/index.js', line: 1, text: '' }],
+    units: [
+      { dir: 'packages/aql', name: 'aql', tech: 'Node' },
+      { dir: 'packages/em', name: 'entity-matcher', tech: 'Node' },
+      { dir: 'server', name: 'architxt-backend', tech: 'Express' },
+      { dir: 'ui', name: 'ui', tech: 'Next.js' },
+    ],
+    source: { repo: 'x' },
+  });
+  // single-child chains collapse: packages/aql -> packages/aql/src (deepest id wins)
+  assert.ok(model.nodes['packages/aql/src'], 'aql unit node (collapsed)');
+  assert.ok(model.nodes['packages/em/src'], 'entity-matcher unit node (collapsed)');
+  assert.equal(model.nodes['packages/aql/src'].name, 'aql');
+  assert.equal(model.nodes['server'].name, 'architxt-backend');
+  assert.equal(model.nodes['server'].tech, 'Express');
+  assert.equal(model.nodes['ui'].name, 'ui');
+  assert.ok(model.nodes['scripts'], 'non-unit dir still a part');
+});

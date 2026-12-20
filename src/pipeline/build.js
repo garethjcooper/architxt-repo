@@ -142,24 +142,51 @@ export function buildMap(facts, overlay = {}) {
     }
     for (const p of seen) alias.set(p, dir);
     const label = displayName ?? dir.slice(start.lastIndexOf('/') + 1);
-    add(dir, kind, parent, kind === 'part' ? `${label}/` : `${label}/`, { path: dir, ...(tech ? { tech } : {}) });
+    add(dir, kind, parent, kind === 'part' ? label : `${label}/`, { path: dir, ...(tech ? { tech } : {}) });
     fill(dir, dir, files);
   };
 
   add('root', 'folder', null, facts.source?.repo?.split('/').pop() ?? 'Repository');
 
   const rest = paths;
-  const top = split('', rest);
+  // OFK-style: top-level units come from workspace discovery when provided
+  // (facts.units = [{dir, name, tech}]); files under each unit dir form that
+  // unit's part. Anything not under a declared unit falls back to first-segment dirs.
+  const units = (facts.units ?? []).filter((u) => u.dir);
+  const unitOf = (f) => {
+    let best = null;
+    for (const u of units) if (f === u.dir || f.startsWith(u.dir + '/')) { if (!best || u.dir.length > best.dir.length) best = u; }
+    return best;
+  };
   const items = [];
-  for (const seg of [...top.sub.keys()].sort(compare)) {
-    const files = top.sub.get(seg);
-    items.push({ ...folderItem(seg, files, 'part', facts.tech?.[seg]?.tech, facts.tech?.[seg]?.name), ...(files.every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
+  let topLoose = [];
+  let filesBox = false;
+  if (units.length) {
+    for (const u of [...units].sort((a, b) => compare(a.dir, b.dir))) {
+      const files = rest.filter((f) => unitOf(f)?.dir === u.dir);
+      if (!files.length) continue;
+      items.push({ ...folderItem(u.dir, files, 'part', u.tech ?? facts.tech?.[u.dir]?.tech, u.name ?? facts.tech?.[u.dir]?.name), ...(files.every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
+    }
+    const leftover = rest.filter((f) => !unitOf(f));
+    const top = split('', leftover);
+    for (const seg of [...top.sub.keys()].sort(compare)) {
+      items.push({ ...folderItem(seg, top.sub.get(seg), 'part', facts.tech?.[seg]?.tech, facts.tech?.[seg]?.name), ...(top.sub.get(seg).every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
+    }
+    filesBox = items.length && top.loose.length;
+    topLoose = top.loose;
+  } else {
+    const top = split('', rest);
+    for (const seg of [...top.sub.keys()].sort(compare)) {
+      const files = top.sub.get(seg);
+      items.push({ ...folderItem(seg, files, 'part', facts.tech?.[seg]?.tech, facts.tech?.[seg]?.name), ...(files.every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
+    }
+    filesBox = items.length && top.loose.length;
+    topLoose = top.loose;
   }
-  const filesBox = items.length && top.loose.length;
   if (filesBox) {
     items.push({
-      key: 'root#files', label: 'Repo files', noun: 'group', degree: sum(top.loose),
-      make: (p) => { add('root#files', 'group', p, 'Repo files', { ai: false }); fillBox('root#files', [], top.loose); },
+      key: 'root#files', label: 'Repo files', noun: 'group', degree: sum(topLoose),
+      make: (p) => { add('root#files', 'group', p, 'Repo files', { ai: false }); fillBox('root#files', [], topLoose); },
     });
   }
   const externals = [...(facts.externals ?? [])].sort((a, b) => compare(a.id, b.id)).filter((e, i, all) => i === 0 || all[i - 1].id !== e.id);
@@ -175,7 +202,7 @@ export function buildMap(facts, overlay = {}) {
       },
     });
   }
-  fillBox('root', items, filesBox ? [] : top.loose);
+  fillBox('root', items, filesBox ? [] : topLoose);
 
   const total = (id) => {
     const n = nodes[id];

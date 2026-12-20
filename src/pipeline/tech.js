@@ -53,17 +53,17 @@ export async function manifestForDir(repoPath, dir) {
   if (pkgText) {
     try {
       const pkg = JSON.parse(pkgText);
-      const rawName = typeof pkg.name === 'string' ? pkg.name.split('/').pop() : null;
-      const name = rawName || (dir ? dir.split('/').pop() : null);
+      const rawName = typeof pkg.name === 'string' ? pkg.name : null;
+      const name = (rawName ? rawName.split('/').pop() : null) || (dir ? dir.split('/').pop() : null);
       const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-      return { name, tech: nodeTech(deps, !!pkg.bin) };
+      return { name, rawName, tech: nodeTech(deps, !!pkg.bin) };
     } catch { /* fall through */ }
   }
   const req = read(path.join(dir, 'requirements.txt')) ?? read(path.join(dir, 'pyproject.toml'));
-  if (req) return { name: dir ? dir.split('/').pop() : null, tech: pythonTech(req) };
+  if (req) return { name: dir ? dir.split('/').pop() : null, rawName: null, tech: pythonTech(req) };
   const gomod = read(path.join(dir, 'go.mod'));
-  if (gomod) return { name: dir ? dir.split('/').pop() : null, tech: goTech(gomod) };
-  return { name: dir ? dir.split('/').pop() : null, tech: null };
+  if (gomod) return { name: dir ? dir.split('/').pop() : null, rawName: null, tech: goTech(gomod) };
+  return { name: dir ? dir.split('/').pop() : null, rawName: null, tech: null };
 }
 
 /** Back-compat wrapper: just the tech label. */
