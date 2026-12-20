@@ -76,10 +76,10 @@ export function buildMap(facts, overlay = {}) {
   const sum = (fs) => fs.reduce((s, f) => s + (degree.get(f) ?? 0), 0);
 
   const fileItem = (f) => ({ key: f, label: baseName(f).split('.')[0], noun: 'file', degree: degree.get(f) ?? 0, make: (p) => addFile(f, p) });
-  const folderItem = (dir, files, kind = 'folder', itemTech) => ({
-    key: dir, label: baseName(dir), noun: kind === 'part' ? 'module' : 'folder', degree: sum(files),
+  const folderItem = (dir, files, kind = 'folder', itemTech, itemName) => ({
+    key: dir, label: itemName ?? baseName(dir), noun: kind === 'part' ? 'module' : 'folder', degree: sum(files),
     tech: itemTech,
-    make: (p) => folder(dir, p, files, kind, itemTech),
+    make: (p) => folder(dir, p, files, kind, itemTech, itemName),
   });
   const reserved = new Set();
   const spill = (parent, items) => placeMore(parent, items, {
@@ -131,7 +131,7 @@ export function buildMap(facts, overlay = {}) {
     fillBox(id, subs, loose);
   };
 
-  const folder = (start, parent, files, kind = 'folder', tech) => {
+  const folder = (start, parent, files, kind = 'folder', tech, displayName) => {
     let dir = start;
     const seen = [dir];
     for (;;) {
@@ -141,8 +141,8 @@ export function buildMap(facts, overlay = {}) {
       seen.push(dir);
     }
     for (const p of seen) alias.set(p, dir);
-    const label = dir.slice(start.lastIndexOf('/') + 1);
-    add(dir, kind, parent, `${label}/`, { path: dir, ...(tech ? { tech } : {}) });
+    const label = displayName ?? dir.slice(start.lastIndexOf('/') + 1);
+    add(dir, kind, parent, kind === 'part' ? `${label}/` : `${label}/`, { path: dir, ...(tech ? { tech } : {}) });
     fill(dir, dir, files);
   };
 
@@ -153,7 +153,7 @@ export function buildMap(facts, overlay = {}) {
   const items = [];
   for (const seg of [...top.sub.keys()].sort(compare)) {
     const files = top.sub.get(seg);
-    items.push({ ...folderItem(seg, files, 'part', facts.tech?.[seg]), ...(files.every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
+    items.push({ ...folderItem(seg, files, 'part', facts.tech?.[seg]?.tech, facts.tech?.[seg]?.name), ...(files.every((f) => TOOLING.test(f)) ? { minor: true } : {}) });
   }
   const filesBox = items.length && top.loose.length;
   if (filesBox) {

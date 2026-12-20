@@ -21,7 +21,7 @@ import { buildExternalNodes, deriveInternalModules } from './externals.js';
 import { collectCallSiteFacts } from './callsites.js';
 import { collectSurfaceFacts } from './surface.js';
 import { compileStructuredReport } from './report.js';
-import { techForDir } from './tech.js';
+import { techForDir, manifestForDir } from './tech.js';
 
 export function llmEnabled(requested) {
   if (typeof requested === 'boolean') return requested;
@@ -29,13 +29,13 @@ export function llmEnabled(requested) {
   return !['0', 'false', 'off', 'no'].includes(raw);
 }
 
-/** Tech label per top-level part dir, from that dir's manifest (OFK nodeTech/pythonTech/goTech). */
+/** Manifest-derived info per top-level part dir: display name + tech label. */
 async function techMap(repo) {
   const topDirs = [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.')))];
   const out = {};
   await Promise.all(topDirs.map(async (d) => {
-    const t = await techForDir(repo.path, d).catch(() => null);
-    if (t) out[d] = t;
+    const m = await manifestForDir(repo.path, d).catch(() => null);
+    if (m) out[d] = m;
   }));
   return out;
 }

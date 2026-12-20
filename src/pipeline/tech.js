@@ -39,27 +39,34 @@ function goTech(text) {
 }
 
 /**
- * Map a top-level directory to its tech label by reading its manifest.
+ * Read a dir's manifest and return { name, tech } — the package name (OFK uses
+ * package.json `name`.split('/').pop(), else the dir basename) and the tech label.
  * @param {string} repoPath absolute repo root
- * @param {string} dir top-level dir (e.g. 'server', 'ui', 'packages/aql')
- * @returns {Promise<string|null>}
+ * @param {string} dir top-level dir (e.g. 'server', 'ui')
+ * @returns {Promise<{name: string|null, tech: string|null}>}
  */
-export async function techForDir(repoPath, dir) {
+export async function manifestForDir(repoPath, dir) {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const read = (p) => { try { return fs.readFileSync(path.join(repoPath, p), 'utf8'); } catch { return null; } };
-  const base = path.join(dir, 'package.json');
-  const pkgText = read(base);
+  const pkgText = read(path.join(dir, 'package.json'));
   if (pkgText) {
     try {
       const pkg = JSON.parse(pkgText);
+      const rawName = typeof pkg.name === 'string' ? pkg.name.split('/').pop() : null;
+      const name = rawName || (dir ? dir.split('/').pop() : null);
       const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-      return nodeTech(deps, !!pkg.bin);
+      return { name, tech: nodeTech(deps, !!pkg.bin) };
     } catch { /* fall through */ }
   }
   const req = read(path.join(dir, 'requirements.txt')) ?? read(path.join(dir, 'pyproject.toml'));
-  if (req) return pythonTech(req);
+  if (req) return { name: dir ? dir.split('/').pop() : null, tech: pythonTech(req) };
   const gomod = read(path.join(dir, 'go.mod'));
-  if (gomod) return goTech(gomod);
-  return null;
+  if (gomod) return { name: dir ? dir.split('/').pop() : null, tech: goTech(gomod) };
+  return { name: dir ? dir.split('/').pop() : null, tech: null };
+}
+
+/** Back-compat wrapper: just the tech label. */
+export async function techForDir(repoPath, dir) {
+  return (await manifestForDir(repoPath, dir)).tech;
 }
