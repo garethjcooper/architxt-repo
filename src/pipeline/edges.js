@@ -66,7 +66,7 @@ export function deriveEdges(blocks, input) {
     const from = byDir.get(compDir);
     if (!from) continue;
     for (const b of blocks) {
-      if (b.kind === 'web-server' && b.parts.includes(compDir)) emit(from, 'serves', b.id, `${n} routes in ${compDir}`, n);
+      if (b.kind === 'web-server' && (b.parts.includes(compDir) || b.parts.includes(from.name))) emit(from, 'serves', b.id, `${n} routes in ${compDir}`, n);
     }
   }
 

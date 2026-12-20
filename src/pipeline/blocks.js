@@ -228,8 +228,13 @@ export function detectBlocks(input) {
     if (!pkgIndex.has(e.package)) pkgIndex.set(e.package, []);
     pkgIndex.get(e.package).push({ from: e.from, part: input.componentOf(e.from) });
   }
+  // Parts column must reference component BLOCK names (manifest name, e.g.
+  // server/ -> architxt-backend), not raw dirs — otherwise the Blocks table
+  // dangles against its own component rows.
+  const compNameByDir = new Map((input.componentStats ?? []).filter((c) => c.dir).map((c) => [c.dir, c.name ?? c.dir]));
+  const partName = (dir) => (dir ? compNameByDir.get(dir) ?? dir : null);
   const hasPkg = (p) => pkgIndex.has(p);
-  const partsOfPkg = (p) => [...new Set((pkgIndex.get(p) ?? []).map((x) => x.part))];
+  const partsOfPkg = (p) => [...new Set((pkgIndex.get(p) ?? []).map((x) => partName(x.part)).filter(Boolean))];
   const evOfPkg = (p) => (pkgIndex.get(p) ?? [])[0]?.from;
 
   // 1+2+3: datastores via packages / schemes / env keys
@@ -348,6 +353,38 @@ export function normalizeKinds(blocks, envKeys) {
 export function filterOrphanEdges(edges, blocks) {
   const names = new Set(blocks.map((b) => b.name));
   return edges.filter((e) => names.has(e.to) && names.has(e.from));
+}
+
+/**
+ * Single referential-integrity pass over the final result. Every label that
+ * names a block — edge endpoints, block Parts, route components — is resolved
+ * through the block registry (by exact name, else case-insensitive, else first
+ * component block whose dir matches). Anything unresolvable is dropped from
+ * Parts / routes and the edge is removed. After this, NO reference in the
+ * output can dangle, regardless of which upstream site produced the label.
+ */
+export function enforceReferentialIntegrity({ blocks, edges, routes }) {
+  const byName = new Map(blocks.map((b) => [b.name, b]));
+  const byLower = new Map(blocks.map((b) => [b.name.toLowerCase(), b]));
+  const compByDir = new Map(blocks.filter((b) => b.kind === 'component' && b.dir).map((b) => [b.dir, b.name]));
+  const resolve = (label) => {
+    if (!label) return null;
+    if (byName.has(label)) return label;
+    const lower = byLower.get(String(label).toLowerCase());
+    if (lower) return lower.name;
+    const viaDir = compByDir.get(label);
+    if (viaDir) return viaDir;
+    return null;
+  };
+  const nameSet = new Set(blocks.map((b) => b.name));
+  const cleanBlocks = blocks.map((b) => ({ ...b, parts: [...new Set((b.parts ?? []).map(resolve).filter((n) => n && nameSet.has(n)))] }));
+  const cleanEdges = (edges ?? [])
+    .map((e) => ({ ...e, from: resolve(e.from), to: resolve(e.to) }))
+    .filter((e) => e.from && e.to && nameSet.has(e.from) && nameSet.has(e.to));
+  const cleanRoutes = (routes ?? [])
+    .map((r) => ({ ...r, component: resolve(r.component) }))
+    .filter((r) => !r.component || nameSet.has(r.component));
+  return { blocks: cleanBlocks, edges: cleanEdges, routes: cleanRoutes };
 }
 
 /** package name -> block key, for edge derivation. Later tables win on collision. */

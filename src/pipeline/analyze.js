@@ -19,7 +19,7 @@ import { collectDeterministicFacts, collectEnvKeys, collectEnvKeyRefs, extractIm
 import { collectSurfaceFacts } from './surface.js';
 import { scanDeployManifests, findManifestFiles } from './manifests.js';
 import { manifestForDir } from './tech.js';
-import { detectBlocks, normalizeKinds, filterOrphanEdges, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from './blocks.js';
+import { detectBlocks, normalizeKinds, filterOrphanEdges, enforceReferentialIntegrity, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from './blocks.js';
 import { deriveEdges } from './edges.js';
 import { compileStructuredReport } from './report.js';
 
@@ -293,7 +293,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     const key = `${e.detail}|${comp ?? ''}`;
     if (seenRoutes.has(key)) continue;
     seenRoutes.add(key);
-    exposedRoutes.push({ detail: e.detail, component: comp });
+    exposedRoutes.push({ detail: e.detail, component: comp, kind: e.kind ?? 'route', confidence: e.confidence ?? 'candidate' });
   }
   const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls, routesByPart, componentOf, packageToBlock, hostToBlock, containers, envKeyRefs }), blocks);
   onProgress('edges', { edges: edges.length });
@@ -308,10 +308,13 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     return !hostToBlock.has(h) && !serviceNames.has(h);
   });
 
-  // 8. report
+  // 8. report — final referential-integrity pass rewrites every block reference
+  //    (edge endpoints, Parts, route components) through the block registry so
+  //    nothing can dangle regardless of upstream label source
+  const { blocks: finalBlocks, edges: finalEdges, routes: finalRoutes } = enforceReferentialIntegrity({ blocks, edges, routes: exposedRoutes });
   const structured = compileStructuredReport({
-    blocks,
-    edges,
+    blocks: finalBlocks,
+    edges: finalEdges,
     stats: { files: repo.files.length, ms: Date.now() - t0, head: repo.head },
   });
 
@@ -327,10 +330,10 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
 
   return {
     structured,
-    surface: surface ? { routes: exposedRoutes, consumedHosts } : null,
-    blocks,
-    edges,
+    surface: surface ? { routes: finalRoutes, consumedHosts } : null,
+    blocks: finalBlocks,
+    edges: finalEdges,
     explanation,
-    stats: { files: repo.files.length, imports: det.external.length, blocks: blocks.length, edges: edges.length, ms: Date.now() - t0, head: repo.head },
+    stats: { files: repo.files.length, imports: det.external.length, blocks: finalBlocks.length, edges: finalEdges.length, ms: Date.now() - t0, head: repo.head },
   };
 }

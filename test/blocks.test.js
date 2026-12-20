@@ -155,6 +155,28 @@ test('compileStructuredReport renders blocks + relationships tables', () => {
   assert.doesNotMatch(out, /## Surface/, 'surface is not embedded — rendered by the consumer');
 });
 
+test('enforceReferentialIntegrity rewrites dangling labels through the block registry', async () => {
+  const { enforceReferentialIntegrity } = await import('../src/pipeline/blocks.js');
+  const blocks = [
+    { id: 'b1', name: 'architxt-backend', kind: 'component', dir: 'server', parts: [], signals: [], evidence: [], confidence: 'confirmed' },
+    { id: 'b2', name: 'Express', kind: 'web-server', parts: ['server'], signals: [], evidence: [], confidence: 'confirmed' },
+  ];
+  const edges = [
+    { from: 'server', rel: 'serves', to: 'Express', count: 5, confidence: 'candidate', evidence: 'x' },   // dir label -> block name
+    { from: 'architxt-backend', rel: 'calls', to: 'Ghost', count: 1, confidence: 'candidate', evidence: 'y' }, // unresolvable -> dropped
+  ];
+  const routes = [
+    { detail: '/health', component: 'server', kind: 'route', confidence: 'candidate' },
+    { detail: '/x', component: 'nowhere', kind: 'route', confidence: 'candidate' },
+  ];
+  const out = enforceReferentialIntegrity({ blocks, edges, routes });
+  assert.equal(out.edges.length, 1);
+  assert.equal(out.edges[0].from, 'architxt-backend');
+  assert.equal(out.blocks.find((b) => b.name === 'Express').parts[0], 'architxt-backend');
+  assert.equal(out.routes[0].component, 'architxt-backend');
+  assert.equal(out.routes[1].component, null);
+});
+
 test('analyzeRepository end-to-end on a synthetic repo', async () => {
   const dir = tmpRepo({
     'package.json': JSON.stringify({ name: 'demo', workspaces: ['server'] }),
@@ -206,11 +228,17 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   assert.ok(result.edges.some((e) => e.rel === 'calls' && e.to === workerName && e.from === 'demo-server'), 'calls edge demo-server->worker via WORKER_URL env concordance');
   const names = new Set(result.blocks.map((b) => b.name));
   assert.ok(result.edges.every((e) => names.has(e.from) && names.has(e.to)), 'every edge endpoint is a block');
+  assert.ok(result.blocks.every((b) => (b.parts ?? []).every((p) => names.has(p))), 'every Parts entry is a block name');
+  assert.ok(result.surface.routes.every((r) => !r.component || names.has(r.component)), 'every route component is a block name');
   // #2: routes carry component attribution (BLOCK name) and are deduped
   const r0 = result.surface.routes.find((r) => r.detail === '/healthz');
   assert.ok(r0 && r0.component === 'demo-server', 'route attributed to its component block name');
   const keys = result.surface.routes.map((r) => `${r.detail}|${r.component}`);
   assert.equal(new Set(keys).size, keys.length, 'routes are deduped');
+  assert.ok(result.surface.routes.every((r) => r.kind === 'route' && r.confidence === 'candidate'), 'route rows carry kind+confidence');
+  // Parts column references block names, not raw dirs
+  const express = result.blocks.find((b) => b.name === 'Express');
+  assert.ok(express.parts.includes('demo-server') && !express.parts.includes('server'), 'Parts uses component block names');
   // #1/#4: service blocks bounded at next service key; expose: ports captured
   assert.deepEqual(cont('db').ports, [5432], 'db ports not bleeding into neighbours');
   assert.ok(cont('worker').ports.includes(9000), 'expose: port captured for worker');
