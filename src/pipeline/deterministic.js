@@ -35,6 +35,9 @@ export function packageNameOf(spec) {
   return spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
 }
 
+/** Python stdlib top-level modules (3.11 sys.stdlib_module_names) — not externals. */
+export const PY_BUILTIN_MODS = new Set(("_abc _aix_support _ast _asyncio _bisect _blake2 _bootsubprocess _bz2 _codecs _codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw _collections _collections_abc _compat_pickle _compression _contextvars _csv _ctypes _curses _datetime _decimal _difflib _dummy_threading _frozen_importlib _frozen_importlib_external _functools _gdbm _grp _hashlib _heapq _imp _io _json _locale _lsprof _lzma _markupbase _md5 _msi _multibytecodec _opcode _operator _osx_support _overlapped _pickle _posixshmem _posixsubprocess _py_abc _pydecimal _pyio _pyrsistent _queue _random _sha1 _sha2 _sha3 _sha512 _signal _sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics _string _strptime _struct _symtable _thread _threading_local _tkinter _tokenize _tracemalloc _uuid _warnings _weakref _weakrefset _winapi _xxsubinterpreters array ast asyncio atexit audioop base64 binascii bisect builtins bz2 calendar cgitb chunk cmath cmd code codecs codeop collections colorsys compileall concurrent configparser contextlib contextvars copy copyreg crypt csv ctypes curses dataclasses datetime decimal difflib dis doctest email encodings ensurepip enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob graphlib gzip hashlib heapq hmac html http imaplib importlib inspect io ipaddress itertools json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal math mimetypes mmap multiprocessing netrc nntplib numbers opcode operator os parser pathlib pdb pickle pickletools pipes pkgutil platform plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc queue quopri random re readline reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site sitecustomize smtplib sndhdr socket socketserver sqlite3 ssl stat statistics string stringprep struct subprocess sunau symtable sys sysconfig syslog tarfile telnetlib tempfile termios textwrap this time timeit tkinter token tokenize tomllib trace traceback tracemalloc tty turtle types typing unicodedata unittest urllib uuid venv warnings wave weakref webbrowser wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib").split(/\s+/));
+
 /** Resolve a relative specifier against the repo file set; null if unresolved or external. */
 export function resolveSpecifier(fromPath, spec, fileSet) {
   if (!spec.startsWith('.')) return null;
@@ -230,6 +233,9 @@ export function extractImportFacts(fromPath, content, fileSet) {
       if (!internal.has(key)) internal.set(key, { from: fromPath, to: resolved, kind });
     } else if (!spec.startsWith('.')) {
       const pkg = packageNameOf(spec);
+      // Python stdlib modules are not architecture externals — skip them
+      // (e.g. json, pathlib, asyncio, re, os, sys; covers `import a.b` too via head segment)
+      if (/\.py$/i.test(fromPath) && PY_BUILTIN_MODS.has(pkg)) continue;
       const key = `${fromPath} -> ${pkg}`;
       if (!external.has(key)) external.set(key, { from: fromPath, package: pkg, kind });
     }
