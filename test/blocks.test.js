@@ -36,7 +36,7 @@ test('detectBlocks: pg import + postgres scheme + compose image → confirmed Po
     schemes: ['postgres'],
     urls: [],
     containers: [{ name: 'db', image: 'postgres:16', ports: [5432], source: 'docker-compose.yml' }],
-    frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+    frameworks: [], routesByPart: new Map(), componentOf: (f) => f.split('/')[0], listenFiles: [],
   });
   const pg = blocks.find((b) => b.name === 'PostgreSQL');
   assert.ok(pg, 'PostgreSQL block present');
@@ -49,7 +49,7 @@ test('detectBlocks: single weak signal stays candidate (bullmq import only)', ()
   const blocks = detectBlocks({
     externalImports: [{ from: 'worker/jobs.js', package: 'bullmq' }],
     envKeys: [], schemes: [], urls: [], containers: [],
-    frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+    frameworks: [], routesByPart: new Map(), componentOf: (f) => f.split('/')[0], listenFiles: [],
   });
   const q = blocks.find((b) => b.name === 'BullMQ');
   assert.ok(q);
@@ -66,7 +66,7 @@ test('detectBlocks: Express dep + routes → confirmed web-server; vendor URL + 
     envKeys: [], schemes: [],
     urls: [{ host: 'api.stripe.com', evidencePath: 'server/pay.js' }],
     containers: [], frameworks: [{ part: 'server', tech: 'Express' }],
-    routesByPart: new Map([['server', 14]]), partOf: (f) => f.split('/')[0], listenFiles: [],
+    routesByPart: new Map([['server', 14]]), componentOf: (f) => f.split('/')[0], listenFiles: [],
   });
   const web = blocks.find((b) => b.kind === 'web-server');
   assert.equal(web.name, 'Express');
@@ -79,7 +79,7 @@ test('detectBlocks: Express dep + routes → confirmed web-server; vendor URL + 
 test('detectBlocks: unclassified packages produce no blocks', () => {
   const blocks = detectBlocks({
     externalImports: [{ from: 'ui/app.tsx', package: 'lodash' }, { from: 'ui/app.tsx', package: 'react' }],
-    envKeys: [], schemes: [], urls: [], containers: [], frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+    envKeys: [], schemes: [], urls: [], containers: [], frameworks: [], routesByPart: new Map(), componentOf: (f) => f.split('/')[0], listenFiles: [],
   });
   assert.equal(blocks.length, 0);
 });
@@ -102,7 +102,8 @@ test('deriveEdges only emits edges to classified blocks, deduped with counts', (
       { from: 'server/c.js', package: 'lodash' },
     ],
     envKeys: [], schemes: ['postgres'], urls: [{ host: 'api.stripe.com', evidencePath: 'server/pay.js' }],
-    containers: [], frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+    containers: [], frameworks: [], routesByPart: new Map(), componentOf: (f) => f.split('/')[0], listenFiles: [],
+    componentStats: [{ dir: 'server', name: 'demo-server', tech: 'Express', files: 3, loc: 40 }],
   });
   const packageToBlock = new Map();
   for (const p of ['pg']) { const id = resolveBlockId(p, blocks, pkgIndex, hostIndex); if (id) packageToBlock.set(p, id); }
@@ -116,13 +117,17 @@ test('deriveEdges only emits edges to classified blocks, deduped with counts', (
       { from: 'server/c.js', package: 'lodash' },
     ],
     urls: [{ host: 'api.stripe.com', evidencePath: 'server/pay.js' }],
-    routesByPart: new Map(), partOf: (f) => f.split('/')[0], packageToBlock, hostToBlock,
+    routesByPart: new Map(), componentOf: (f) => f.split('/')[0], packageToBlock, hostToBlock,
   });
   const pgEdge = edges.find((e) => e.to === 'PostgreSQL');
   assert.ok(pgEdge, 'pg edge exists');
+  assert.equal(pgEdge.from, 'demo-server', 'from is the component block name');
   assert.equal(pgEdge.count, 2);
   assert.equal(pgEdge.rel, 'stores-in');
   assert.ok(!edges.some((e) => e.to === 'lodash'), 'unclassified package creates no edge');
+  // invariant: both ends of every edge are blocks in the table
+  const names = new Set(blocks.map((b) => b.name));
+  assert.ok(edges.every((e) => names.has(e.from) && names.has(e.to)), 'every edge endpoint is a block');
 });
 
 test('filterOrphanEdges drops edges whose target block is absent (e.g. post-normalize kind change)', () => {
@@ -163,7 +168,7 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   assert.ok(result.blocks.some((b) => b.name === 'PostgreSQL' && b.confidence === 'confirmed'));
   assert.ok(result.blocks.some((b) => b.kind === 'web-server' && b.name === 'Express'));
   assert.ok(result.blocks.some((b) => b.kind === 'container' && b.name.startsWith('db')));
-  assert.ok(result.edges.some((e) => e.to === 'PostgreSQL' && e.from === 'server'));
+  assert.ok(result.edges.some((e) => e.to === 'PostgreSQL' && e.from === 'demo-server'));
   assert.ok(Array.isArray(result.surface.routes));
   assert.equal(llmEnabled(undefined), false);
 });

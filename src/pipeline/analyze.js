@@ -52,18 +52,24 @@ export async function workspaceUnits(repo) {
     if (m) units.set(g, m);
   }
   const globBases = new Set(globs.filter((g) => g.includes('*')).map((g) => g.split('*')[0].replace(/\/$/, '')));
-  for (const d of [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.') && !globBases.has(s)))]) {
+  // Only directories that contain source or a manifest become components —
+  // root-level files (LICENSE, Dockerfile, …) are not components.
+  const SRC_UNIT_RE = /\.(mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|rb|php|swift|kt|scala|json|toml|mod|lock)$/i;
+  const topDirs = [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.') && !globBases.has(s)))];
+  for (const d of topDirs) {
+    const hasUnitContent = repo.files.some((f) => f.startsWith(d + '/') && SRC_UNIT_RE.test(f));
+    if (!hasUnitContent) continue;
     if (!units.has(d)) units.set(d, await manifestForDir(repo.path, d).catch(() => null));
   }
   return [...units.entries()].map(([dir, manifest]) => ({ dir, manifest }));
 }
 
 /** Longest workspace-unit dir that contains the file. */
-function makePartOf(units) {
+function makeComponentOf(units) {
   const dirs = units.map((u) => u.dir).sort((a, b) => b.length - a.length);
   return (file) => {
     for (const d of dirs) if (file === d || file.startsWith(d + '/')) return d;
-    return null; // files outside any known unit contribute no part
+    return null; // files outside any known unit contribute no component
   };
 }
 
@@ -103,7 +109,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   onProgress('repo-resolved', { path: repo.path, head: repo.head, files: repo.files.length });
 
   const units = await workspaceUnits(repo);
-  const partOf = makePartOf(units);
+  const componentOf = makeComponentOf(units);
 
   // 1. import + env facts
   const det = await collectDeterministicFacts(repo, { maxFiles: options.maxFiles ?? 100000 });
@@ -147,7 +153,17 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     if (n > 0) routesByPart.set(f.part, n);
   }
 
-  // 6. detect blocks
+  // 6. detect blocks (workspace parts are blocks too — kind 'part')
+  const SRC_ALL_RE = /\.(mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|cs|rb|php|swift|kt|scala)$/i;
+  const componentStats = units.map((u) => {
+    const files = repo.files.filter((f) => f === u.dir || f.startsWith(u.dir + '/'));
+    const src = files.filter((f) => SRC_ALL_RE.test(f));
+    let loc = 0;
+    for (const f of src.slice(0, 2000)) {
+      try { loc += fs.readFileSync(path.join(repo.path, f), 'utf8').split('\n').length; } catch { /* skip */ }
+    }
+    return { dir: u.dir, name: u.manifest?.name ?? null, tech: u.manifest?.tech ?? null, files: src.length, loc };
+  });
   const pkgIndex = buildPackageIndex();
   const hostIndex = buildHostIndex();
   let blocks = detectBlocks({
@@ -158,8 +174,9 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     containers,
     frameworks,
     routesByPart,
-    partOf,
+    componentOf,
     listenFiles: [],
+    componentStats,
   });
   blocks = normalizeKinds(blocks, envKeys);
   onProgress('blocks', { blocks: blocks.length });
@@ -175,7 +192,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     const id = resolveBlockId(c.target, blocks, pkgIndex, hostIndex);
     if (id) hostToBlock.set(c.target.toLowerCase(), id);
   }
-  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls: surface?.consumedCode ?? [], routesByPart, partOf, packageToBlock, hostToBlock }), blocks);
+  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls: surface?.consumedCode ?? [], routesByPart, componentOf, packageToBlock, hostToBlock }), blocks);
   onProgress('edges', { edges: edges.length });
 
   // 8. report

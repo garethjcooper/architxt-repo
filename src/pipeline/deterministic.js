@@ -2,7 +2,7 @@
  * Deterministic import/export pre-pass.
  *
  * Pattern borrowed from graphify's AST extraction (EXTRACTED edges), but
- * implemented as a zero-dep regex scan so gds keeps its zero-dependency
+ * implemented as a zero-dep regex scan so the service keeps its zero-dependency
  * constraint. Scans the head of each source file for static/dynamic
  * import/export/require statements and resolves relative specifiers
  * against the repo file list. Bare specifiers are reported as external

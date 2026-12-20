@@ -1,11 +1,11 @@
 /**
- * tech.js — deterministic per-part technology labels, ported from OFK's
+ * tech.js — deterministic per-component technology labels,
  * discovery (discoveryManifests.ts: NODE_FRAMEWORKS / nodeTech, pythonTech,
  * goTech). Reads each workspace package.json / requirements.txt / go.mod and
  * picks the best-known framework name. Pure functions, no deps.
  */
 
-// OFK: NODE_FRAMEWORKS order — meta-frameworks before the library they sit on.
+// NODE_FRAMEWORKS order — meta-frameworks before the library they sit on.
 const NODE_FRAMEWORKS = [
   ['next', 'Next.js'], ['@nestjs/core', 'NestJS'], ['express', 'Express'],
   ['fastify', 'Fastify'], ['koa', 'Koa'], ['hono', 'Hono'],
@@ -39,7 +39,7 @@ function goTech(text) {
 }
 
 /**
- * Read a dir's manifest and return { name, tech } — the package name (OFK uses
+ * Read a dir's manifest and return { name, tech } — the package name (we use
  * package.json `name`.split('/').pop(), else the dir basename) and the tech label.
  * @param {string} repoPath absolute repo root
  * @param {string} dir top-level dir (e.g. 'server', 'ui')

@@ -5,6 +5,8 @@
  *   ## Blocks          | Block | Kind | Confidence | Parts | Signals | Evidence |
  *   ## Relationships   | From | Rel | To | Count | Confidence | Evidence |
  *
+ * Both sides of every relationship are blocks: workspace parts are emitted as
+ * kind='component' blocks, so a Relationships "From" always has a Blocks row.
  * The external surface is NOT embedded here — consumers render result.surface
  * themselves (architxt appends the ## External Surface tables).
  */

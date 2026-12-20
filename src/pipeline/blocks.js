@@ -188,8 +188,9 @@ function imgMatches(image, entry) {
  *   containers: Array<{name: string, image: string|null, ports: number[], source: string}>,
  *   frameworks: Array<{part: string, tech: string|null}>,
  *   routesByPart: Map<string, number>,
- *   partOf: (file: string) => string,
+ *   componentOf: (file: string) => string,
  *   listenFiles: Array<{part: string, file: string}>,
+ *   componentStats?: Array<{dir: string, name: string|null, tech: string|null, files: number, loc: number}>,
  * }
  * @returns Array<{id, kind, name, confidence, signals: string[], parts: string[], evidence: string[]}>
  */
@@ -199,7 +200,7 @@ export function detectBlocks(input) {
     const key = `${kind}:${name.toLowerCase()}`;
     let b = blocks.get(key);
     if (!b) {
-      b = { id: `b${blocks.size + 1}`, kind, name, signals: new Set(), parts: new Set(), evidence: new Set(), confidence: 'candidate' };
+      b = { id: `b${blocks.size + 1}`, kind, name, signals: new Set(), parts: new Set(), evidence: new Set(), confidence: kind === 'component' ? 'confirmed' : 'candidate' };
       blocks.set(key, b);
     }
     b.signals.add(signal);
@@ -209,10 +210,23 @@ export function detectBlocks(input) {
     return b;
   };
 
+  // 0. workspace components are blocks too — a relationship is only valid block→block,
+  //    so every component that can appear as an edge endpoint must exist in the table.
+  for (const p of input.componentStats ?? []) {
+    const signals = ['manifest'];
+    const ev = [`${p.files} files, ${p.loc} LOC`];
+    if (p.tech) { signals.push('tech'); ev.push(`tech: ${p.tech}`); }
+    const b = add('component', p.name ?? p.dir, 'manifest', null, `${p.dir}/ (${p.files} files, ${p.loc} LOC)${p.tech ? ` tech: ${p.tech}` : ''}`);
+    b.dir = p.dir;
+    b.files = p.files;
+    b.loc = p.loc;
+    b.tech = p.tech ?? null;
+  }
+
   const pkgIndex = new Map(); // package -> [{from, part}]
   for (const e of input.externalImports ?? []) {
     if (!pkgIndex.has(e.package)) pkgIndex.set(e.package, []);
-    pkgIndex.get(e.package).push({ from: e.from, part: input.partOf(e.from) });
+    pkgIndex.get(e.package).push({ from: e.from, part: input.componentOf(e.from) });
   }
   const hasPkg = (p) => pkgIndex.has(p);
   const partsOfPkg = (p) => [...new Set((pkgIndex.get(p) ?? []).map((x) => x.part))];
@@ -313,7 +327,7 @@ export function detectBlocks(input) {
     parts: [...b.parts].sort(),
     evidence: [...b.evidence].sort(),
   }));
-  const kindOrder = ['web-server', 'daemon', 'container', 'database', 'cache', 'queue', 'storage', 'search', 'auth', 'external-service'];
+  const kindOrder = ['component', 'web-server', 'daemon', 'container', 'database', 'cache', 'queue', 'storage', 'search', 'auth', 'external-service'];
   out.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.name.localeCompare(b.name));
   return out;
 }
