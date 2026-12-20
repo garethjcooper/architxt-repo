@@ -88,11 +88,29 @@ function parseContainers(repo, manifestFiles) {
     const svcRe = /^ {2}([A-Za-z0-9_.-]+):\s*$/gm;
     let m;
     while ((m = svcRe.exec(svcBlock))) {
-      const rest = svcBlock.slice(m.index + m[0].length, m.index + m[0].length + 4000);
+      // bound this service's block at the NEXT 2-space service key — a fixed
+      // char window bleeds the following service's ports/volumes into this one
+      const next = svcRe.exec(svcBlock);
+      const end = next ? next.index : svcBlock.length;
+      svcRe.lastIndex = m.index + m[0].length; // resume after this service
+      const rest = svcBlock.slice(m.index + m[0].length, end);
       const img = rest.match(/^ {4}image:\s*['"]?([^'"\s]+)/m);
       const name = m[1];
       const imgEntry = img ? img[1].toLowerCase() : null;
+      // published host ports ("host:container") + internal expose: entries
       const ports = [...rest.matchAll(/"?(\d{2,5})\s*:\s*\d{2,5}"?/g)].map((p) => Number(p[1]));
+      const exposeMatch = rest.match(/^ {4}expose:\s*$/m);
+      if (exposeMatch) {
+        const exBlock = rest.slice(exposeMatch.index + exposeMatch[0].length).split(/^ {4}(?!\s)/m)[0];
+        for (const em of exBlock.matchAll(/^ {6}-\s*["']?(\d{2,5})/gm)) ports.push(Number(em[1]));
+      }
+      // env_file: list — referenced files whose contents feed env concordance
+      const envFiles = [];
+      const envFileMatch = rest.match(/^ {4}env_file:\s*$/m);
+      if (envFileMatch) {
+        const efBlock = rest.slice(envFileMatch.index + envFileMatch[0].length).split(/^ {4}(?!\s)/m)[0];
+        for (const ef of efBlock.matchAll(/^ {6}-\s*['"]?([^'"\s]+)/gm)) envFiles.push(ef[1]);
+      }
       // depends_on: block list ("- svc" lines) or mapping form ("svc:\n  condition:"),
       // scoped to the depends_on: sub-block so volumes:/ports: lists don't leak in
       const depMatch = rest.match(/^ {4}depends_on:\s*$/m);
@@ -124,7 +142,7 @@ function parseContainers(repo, manifestFiles) {
       // vendor labels from the image repo name when the service name is generic
       const vendorFromImage = imgEntry ? (imgEntry.includes('gotenberg') ? 'Gotenberg' : imgEntry.includes('docling') ? 'Docling' : imgEntry.split('/').pop().replace(/:.*$/, '')) : null;
       const label = imgEntry && /^(gotenberg|docling|hindsight|architxt(-repo)?|postgres|redis|mongo)$/.test(vendorFromImage) && name !== vendorFromImage ? `${name} (${vendorFromImage})` : name;
-      out.push({ name: label, serviceName: name, image: img ? img[1] : null, ports, source: f, dependsOn, envEntries, build });
+      out.push({ name: label, serviceName: name, image: img ? img[1] : null, ports: [...new Set(ports)], source: f, dependsOn, envEntries, envFiles, build });
     }
   }
   return out;
@@ -180,6 +198,22 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
       ? (path.isAbsolute(c.build.dockerfile) ? c.build.dockerfile.slice(1) : path.join(ctx, c.build.dockerfile))
       : path.join(ctx, 'Dockerfile');
     c.copyDirs = parseDockerfileCopyDirs(repo, dfRel.replace(/\\/g, '/'));
+  }
+  // env_file: contents feed env concordance too (e.g. hindsight URL set in
+  // server/.env). Only URL-shaped values are kept — never tokens/secrets.
+  for (const c of containers) {
+    for (const ef of c.envFiles ?? []) {
+      const efPath = path.join(path.dirname(c.source), ef).replace(/\\/g, '/');
+      let text = null;
+      try { text = fs.readFileSync(path.join(repo.path, efPath), 'utf8'); } catch { /* not committed (e.g. .env) */ }
+      if (!text) continue;
+      for (const line of text.split('\n')) {
+        const em = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+        if (!em) continue;
+        const value = em[2].trim().replace(/^['"]|['"]$/g, '');
+        if (/^https?:\/\//.test(value)) c.envEntries.push({ key: em[1], value, fromEnvFile: true, source: efPath });
+      }
+    }
   }
   onProgress('manifests', { files: manifests.files.length, containers: containers.length, ports: manifests.exposedPorts.length });
 
@@ -247,6 +281,11 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     if (id) hostToBlock.set(c.target.toLowerCase(), id);
   }
   const urls = (surface?.consumedCode ?? []).map((c) => ({ host: c.target, evidencePath: c.evidencePath }));
+  // attribute each exposed route to its component dir (via its source file)
+  const exposedRoutes = (surface?.exposed ?? []).map((e) => ({
+    detail: e.detail,
+    component: e.file ? componentOf(e.file) : null,
+  }));
   const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls, routesByPart, componentOf, packageToBlock, hostToBlock, containers, envKeyRefs }), blocks);
   onProgress('edges', { edges: edges.length });
 
@@ -279,7 +318,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
 
   return {
     structured,
-    surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts } : null,
+    surface: surface ? { routes: exposedRoutes, consumedHosts } : null,
     blocks,
     edges,
     explanation,

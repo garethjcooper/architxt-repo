@@ -25,6 +25,12 @@ export async function extractRoutes(content) {
   return surfaceRoutes(content);
 }
 
-export async function extractRoutesForPath(_p, content) {
+export async function extractRoutesForPath(p, content) {
+  // Next.js App Router: a route.ts under app/<path>/route.ts serves /<path>
+  if (/\/app\/.*\/route\.ts$/i.test(p || '')) {
+    const seg = p.replace(/\\/g, '/').match(/\/app\/(.*)\/route\.ts$/i)?.[1] ?? '';
+    const route = '/' + seg.split('/').filter(Boolean).join('/');
+    return [route === '/' ? '/' : route];
+  }
   return surfaceRoutes(content);
 }

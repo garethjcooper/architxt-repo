@@ -159,7 +159,7 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   const dir = tmpRepo({
     'package.json': JSON.stringify({ name: 'demo', workspaces: ['server'] }),
     'server/package.json': JSON.stringify({ name: 'demo-server', dependencies: { express: '^4', pg: '^8' } }),
-    'server/index.js': `import express from 'express';\nimport pg from 'pg';\nconst app = express();\napp.get('/healthz', () => {});\nfetch('https://api.stripe.com/v1/charges');\nfetch('http://my-llm-gateway:8080/api/generate');\napp.listen(5002);\n`,
+    'server/index.js': `import express from 'express';\nimport pg from 'pg';\nconst app = express();\napp.get('/healthz', () => {});\napp.get('/api/v1/status', () => {});\napp.get('/r3', () => {});\napp.get('/r4', () => {});\napp.get('/r5', () => {});\napp.get('/r6', () => {});\nfetch('https://api.stripe.com/v1/charges');\nfetch('http://my-llm-gateway:8080/api/generate');\napp.listen(5002);\n`,
     '.env.example': 'DATABASE_URL=postgres://u:p@localhost:5432/demo\n',
     'docker-compose.yml': [
       'services:',
@@ -206,6 +206,16 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   assert.ok(result.edges.some((e) => e.rel === 'calls' && e.to === workerName && e.from === 'demo-server'), 'calls edge demo-server->worker via WORKER_URL env concordance');
   const names = new Set(result.blocks.map((b) => b.name));
   assert.ok(result.edges.every((e) => names.has(e.from) && names.has(e.to)), 'every edge endpoint is a block');
+  // #2: routes carry component attribution derived from their source file
+  const r0 = result.surface.routes.find((r) => r.detail === '/healthz');
+  assert.ok(r0 && r0.component === 'server', 'route attributed to its component dir');
+  // #1/#4: service blocks bounded at next service key; expose: ports captured
+  assert.deepEqual(cont('db').ports, [5432], 'db ports not bleeding into neighbours');
+  assert.ok(cont('worker').ports.includes(9000), 'expose: port captured for worker');
+  // #5: serves count reflects route count and ≥5-route edge is confirmed
+  const serves = result.edges.find((e) => e.rel === 'serves' && e.to === 'Express');
+  assert.ok(serves && serves.count >= 5, 'serves count = route count');
+  assert.equal(serves.confidence, 'confirmed', '≥5 routes on one signal → confirmed');
   assert.ok(Array.isArray(result.surface.routes));
   assert.equal(llmEnabled(undefined), false);
 });

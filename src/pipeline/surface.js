@@ -239,7 +239,7 @@ export async function collectSurfaceFacts(repo, opts = {}) {
     const head = content.slice(0, maxBytes);
     // Scan routes on the FULL file content: route decorators often sit past the
     // head cap in large router modules; the per-file route regexes are cheap.
-    for (const r of await extractRoutesForPath(f, content)) exposed.add(r);
+    for (const r of await extractRoutesForPath(f, content)) exposed.add(JSON.stringify({ detail: r, file: f }));
     // Track router var -> {prefix, routes} for cross-file mount composition.
     // Use the FULL file content here too: APIRouter(...) declarations and
     // decorators often sit past the head cap in large router modules.
@@ -282,9 +282,12 @@ export async function collectSurfaceFacts(repo, opts = {}) {
     }
   }
   // Compose mounted routes: router's own prefix + include_router prefix.
-  for (const r of composeMountedRoutes(fileRoutes, mounts)) exposed.add(r);
+  for (const r of composeMountedRoutes(fileRoutes, mounts)) exposed.add(JSON.stringify({ detail: r, file: null }));
   return {
-    exposed: [...exposed].sort().map((detail) => ({ kind: 'route', detail, confidence: 'candidate' })),
+    exposed: [...exposed].sort().map((raw) => {
+      const parsed = JSON.parse(raw);
+      return { kind: 'route', detail: parsed.detail, file: parsed.file, confidence: 'candidate' };
+    }),
     consumedCode: [...consumedByHost.values()].sort((a, b) => a.target.localeCompare(b.target)),
   };
 }

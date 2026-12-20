@@ -27,12 +27,14 @@ export function deriveEdges(blocks, input) {
   const byDir = new Map(blocks.filter((b) => b.kind === 'component' && b.dir).map((b) => [b.dir, b]));
   const byService = new Map(blocks.filter((b) => b.kind === 'container' && b.serviceName).map((b) => [b.serviceName, b]));
   const agg = new Map(); // key -> edge
-  const emit = (fromBlock, rel, blockId, evidence) => {
+  const emit = (fromBlock, rel, blockId, evidence, count = 1) => {
     const block = byId.get(blockId);
     if (!block || !fromBlock) return; // both sides must be known blocks
     const key = `${fromBlock.name}|${rel}|${block.name}`;
     const e = agg.get(key) ?? { from: fromBlock.name, rel, to: block.name, count: 0, confidence: block.confidence, evidence };
-    e.count++;
+    e.count += count;
+    // ≥5 hits on a single signal kind is strong evidence even without concordance
+    if (e.count >= 5) e.confidence = 'confirmed';
     agg.set(key, e);
   };
   const componentBlockOf = (file) => {
@@ -64,7 +66,7 @@ export function deriveEdges(blocks, input) {
     const from = byDir.get(compDir);
     if (!from) continue;
     for (const b of blocks) {
-      if (b.kind === 'web-server' && b.parts.includes(compDir)) emit(from, 'serves', b.id, `${n} routes in ${compDir}`);
+      if (b.kind === 'web-server' && b.parts.includes(compDir)) emit(from, 'serves', b.id, `${n} routes in ${compDir}`, n);
     }
   }
 
@@ -103,7 +105,8 @@ export function deriveEdges(blocks, input) {
       const svcTarget = byService.get(svcKey);
       for (const ref of input.envKeyRefs ?? []) {
         if (ref.key !== env.key) continue;
-        emit(componentBlockOf(ref.from), 'calls', svcTarget.id, `${env.key}=${env.value} in ${c.source}; read in ${ref.from}`);
+        const where = env.fromEnvFile ? `in ${env.source ?? 'env_file'} via ${c.source}` : `in ${c.source}`;
+        emit(componentBlockOf(ref.from), 'calls', svcTarget.id, `${env.key}=${env.value} ${where}; read in ${ref.from}`);
       }
     }
   }
