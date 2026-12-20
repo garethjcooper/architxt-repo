@@ -4,10 +4,12 @@
  *
  *   ## Blocks          | Block | Kind | Confidence | Parts | Signals | Evidence |
  *   ## Relationships   | From | Rel | To | Count | Confidence | Evidence |
- *   ## Surface         | exposed routes + consumed hosts (unchanged contract)
+ *
+ * The external surface is NOT embedded here — consumers render result.surface
+ * themselves (architxt appends the ## External Surface tables).
  */
 
-export function compileStructuredReport({ blocks, edges, surface, stats }) {
+export function compileStructuredReport({ blocks, edges, stats }) {
   const lines = [];
 
   lines.push('## Blocks', '', '| Block | Kind | Confidence | Parts | Signals | Evidence |', '|---|---|---|---|---|---|');
@@ -22,12 +24,8 @@ export function compileStructuredReport({ blocks, edges, surface, stats }) {
   }
   if (!edges?.length) lines.push('| (none) | | | | | |');
 
-  if (surface) {
-    lines.push('', '## Surface', '', `Exposed routes: ${(surface.routes ?? []).length}`, '');
-    for (const r of surface.routes ?? []) lines.push(`- ${r}`);
-    lines.push('', `Consumed hosts: ${(surface.consumedHosts ?? []).length}`, '');
-    for (const c of surface.consumedHosts ?? []) lines.push(`- ${typeof c === 'string' ? c : c.target}`);
-  }
+  // NOTE: no Surface section here — architxt renders result.surface as the
+  // ## External Surface tables itself; embedding it here would double it.
 
   if (stats) lines.push('', `<!-- stats: files=${stats.files ?? '?'} blocks=${blocks?.length ?? 0} edges=${edges?.length ?? 0} ms=${stats.ms} head=${stats.head ?? ''} -->`);
 

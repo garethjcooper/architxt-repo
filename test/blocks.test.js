@@ -136,7 +136,7 @@ test('compileStructuredReport renders blocks + relationships tables', () => {
   assert.match(out, /\| PostgreSQL \| database \| confirmed \| server \|/);
   assert.match(out, /## Relationships/);
   assert.match(out, /\| server \| stores-in \| PostgreSQL \| 3 \|/);
-  assert.match(out, /## Surface/);
+  assert.doesNotMatch(out, /## Surface/, 'surface is not embedded — rendered by the consumer');
 });
 
 test('analyzeRepository end-to-end on a synthetic repo', async () => {

@@ -182,7 +182,6 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   const structured = compileStructuredReport({
     blocks,
     edges,
-    surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts: (surface.consumedCode ?? []).map((c) => c.target) } : null,
     stats: { files: repo.files.length, ms: Date.now() - t0, head: repo.head },
   });
 
