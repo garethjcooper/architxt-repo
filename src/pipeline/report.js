@@ -54,6 +54,11 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
         const shown = n.names.slice(0, 12).join(', ');
         return n.names.length > 12 ? `${shown} +${n.names.length - 12} more` : shown;
       }
+      if (n.kind === 'group' && Array.isArray(n.names)) {
+        const total = n.names.length;
+        const top = n.names.slice(0, 8).join(', ');
+        return `${total} services: ${top}${total > 8 ? ` +${total - 8} more` : ''}`;
+      }
       const fc = n.children?.find((c) => model.nodes[c].kind === 'file');
       return fc ? `\`${model.nodes[fc].path}\`` : '—';
     };
@@ -61,7 +66,7 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
       const n = model.nodes[id];
       const subsys = n.kind === 'external' ? '(external)' : (n.parent && n.parent !== model.root ? chainOf(n.parent) : '(root)');
       const tech = n.kind === 'part' && n.tech ? n.tech : '';
-      const imports = n.kind === 'external' ? (n.imports ?? '') : '';
+      const imports = (n.kind === 'external' || n.kind === 'group') && n.imports != null ? n.imports : '';
       lines.push(`| ${subsys} | **${n.name}** | ${tech} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${imports} | ${contentOf(n)} |`);
     }
   }

@@ -197,7 +197,11 @@ export function buildMap(facts, overlay = {}) {
     items.push({
       key: OUTSIDE, label: 'Outside services', noun: 'group', degree: services.reduce((s, x) => s + x.degree, 0),
       make: (p) => {
-        add(OUTSIDE, 'group', p, 'Outside services', { desc: 'Services the code calls over the network.' });
+        add(OUTSIDE, 'group', p, 'Outside services', {
+          desc: 'Services the code calls over the network.',
+          imports: services.reduce((s, x) => s + x.degree, 0),
+          names: [...services].sort((a, b) => b.degree - a.degree).map((s) => s.label),
+        });
         fillBox(OUTSIDE, services, []);
       },
     });
