@@ -38,7 +38,7 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
       lines.push(`| ${depthOf(model, id)} | ${pathOf(id)} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${rep} |`);
     }
   } else {
-    lines.push('## Components', '', '| Subsystem | Component | Tech | Kind | Files | LOC | Representative path |', '|---|---|---|---|---|---|---|');
+    lines.push('## Components', '', '| Subsystem | Component | Tech | Kind | Files | LOC | Imports | Representative / contents |', '|---|---|---|---|---|---|---|---|');
     // full ancestor chain as the subsystem label, so same-named children of
     // different parts are distinguishable (e.g. architxt-docs/scripts vs scripts)
     const chainOf = (id) => {
@@ -47,12 +47,22 @@ export function compileStructuredReport(model, { maxBlocks = 12, depth = 'overvi
       while (at && at !== model.root) { parts.unshift(nameOf(at)); at = model.nodes[at]?.parent; }
       return parts.join(' / ');
     };
+    const contentOf = (n) => {
+      if (n.kind === 'file') return `\`${n.path}\``;
+      if (n.kind === 'external') return `${n.imports ?? 0} import${n.imports === 1 ? '' : 's'}`;
+      if (n.kind === 'more' && Array.isArray(n.names)) {
+        const shown = n.names.slice(0, 12).join(', ');
+        return n.names.length > 12 ? `${shown} +${n.names.length - 12} more` : shown;
+      }
+      const fc = n.children?.find((c) => model.nodes[c].kind === 'file');
+      return fc ? `\`${model.nodes[fc].path}\`` : '—';
+    };
     for (const id of shown.sort((a, b) => depthOf(model, a) - depthOf(model, b) || compare(a, b))) {
       const n = model.nodes[id];
-      const rep = n.kind === 'file' ? `\`${n.path}\`` : (n.children?.find((c) => model.nodes[c].kind === 'file') ? `\`${model.nodes[n.children.find((c) => model.nodes[c].kind === 'file')].path}\`` : '—');
       const subsys = n.kind === 'external' ? '(external)' : (n.parent && n.parent !== model.root ? chainOf(n.parent) : '(root)');
       const tech = n.kind === 'part' && n.tech ? n.tech : '';
-      lines.push(`| ${subsys} | **${n.name}** | ${tech} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${rep} |`);
+      const imports = n.kind === 'external' ? (n.imports ?? '') : '';
+      lines.push(`| ${subsys} | **${n.name}** | ${tech} | ${n.kind} | ${n.files || ''} | ${n.loc || ''} | ${imports} | ${contentOf(n)} |`);
     }
   }
 

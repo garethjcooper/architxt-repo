@@ -105,7 +105,7 @@ export function buildMap(facts, overlay = {}) {
     for (const f of loose) addFile(f, id);
     const folded = plan.folded.map((k) => byKey.get(k));
     if (!folded.length && !more.length) return;
-    const box = add(`${id}#more`, 'more', id, moreLabel(folded.map((i) => i.noun), more.length), { desc: 'Fewer connections; open to list them.' });
+    const box = add(`${id}#more`, 'more', id, moreLabel(folded.map((i) => i.noun), more.length), { desc: 'Fewer connections; open to list them.', names: [...folded.map((i) => i.label), ...more.map((f) => baseName(f).split('.')[0])] });
     spill(box.id, [...folded, ...more.map(fileItem)]);
   };
 
@@ -192,7 +192,7 @@ export function buildMap(facts, overlay = {}) {
   const externals = [...(facts.externals ?? [])].sort((a, b) => compare(a.id, b.id)).filter((e, i, all) => i === 0 || all[i - 1].id !== e.id);
   if (externals.length) {
     const services = externals.map((e) => ({
-      key: e.id, label: e.name, noun: 'service', degree: degree.get(e.id) ?? 0, make: (p) => add(e.id, 'external', p, e.name, { desc: e.desc }),
+      key: e.id, label: e.name, noun: 'service', degree: degree.get(e.id) ?? 0, make: (p) => add(e.id, 'external', p, e.name, { desc: e.desc, imports: degree.get(e.id) ?? 0, names: [e.name] }),
     }));
     items.push({
       key: OUTSIDE, label: 'Outside services', noun: 'group', degree: services.reduce((s, x) => s + x.degree, 0),
