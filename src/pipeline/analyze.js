@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveRepository, readSourceFile } from './repo-read.js';
-import { collectDeterministicFacts, collectEnvKeys, extractImportFacts } from './deterministic.js';
+import { collectDeterministicFacts, collectEnvKeys, collectEnvKeyRefs, extractImportFacts } from './deterministic.js';
 import { collectSurfaceFacts } from './surface.js';
 import { scanDeployManifests, findManifestFiles } from './manifests.js';
 import { manifestForDir } from './tech.js';
@@ -88,18 +88,61 @@ function parseContainers(repo, manifestFiles) {
     const svcRe = /^ {2}([A-Za-z0-9_.-]+):\s*$/gm;
     let m;
     while ((m = svcRe.exec(svcBlock))) {
-      const rest = svcBlock.slice(m.index + m[0].length, m.index + m[0].length + 2000);
+      const rest = svcBlock.slice(m.index + m[0].length, m.index + m[0].length + 4000);
       const img = rest.match(/^ {4}image:\s*['"]?([^'"\s]+)/m);
       const name = m[1];
       const imgEntry = img ? img[1].toLowerCase() : null;
       const ports = [...rest.matchAll(/"?(\d{2,5})\s*:\s*\d{2,5}"?/g)].map((p) => Number(p[1]));
+      // depends_on: block list ("- svc" lines) or mapping form ("svc:\n  condition:"),
+      // scoped to the depends_on: sub-block so volumes:/ports: lists don't leak in
+      const depMatch = rest.match(/^ {4}depends_on:\s*$/m);
+      const depBlock = depMatch ? rest.slice(depMatch.index + depMatch[0].length).split(/^ {4}(?!\s)/m)[0] : '';
+      const dependsOn = [...new Set([
+        ...[...depBlock.matchAll(/^ {6}-\s*['"]?([A-Za-z0-9_.-]+)['"]?\s*$/gm)].map((d) => d[1]),
+        ...[...depBlock.matchAll(/^ {6}([A-Za-z0-9_.-]+):\s*$/gm)].map((d) => d[1]),
+      ])];
+      // environment: entries — capture KEY: value pairs (value may be ${VAR:-default})
+      const envEntries = [];
+      const envMatch = rest.match(/^ {4}environment:\s*$/m);
+      if (envMatch) {
+        const envBlock = rest.slice(envMatch.index + envMatch[0].length).split(/^ {4}(?!\s)/m)[0];
+        for (const em of envBlock.matchAll(/^ {6}([A-Za-z_][A-Za-z0-9_]*):\s*(.+)$/gm)) {
+          let value = em[2].trim().replace(/^['"]|['"]$/g, '');
+          // unfold ${VAR:-default} — the default is what compose actually sets
+          const def = value.match(/\$\{[^}]*:-(.+?)\}/);
+          if (def) value = def[1].replace(/^['"]|['"]$/g, '');
+          envEntries.push({ key: em[1], value });
+        }
+      }
+      // build: context + dockerfile
+      const buildMatch = rest.match(/^ {4}build:\s*(.+)$/m);
+      const dockerfileMatch = rest.match(/^ {6}dockerfile:\s*['"]?([^'"\s]+)/m);
+      const build = buildMatch ? {
+        context: (buildMatch[1].trim().match(/context:\s*['"]?([^'"\s]+)/)?.[1]) ?? buildMatch[1].trim().replace(/^['"]|['"]$/g, ''),
+        dockerfile: dockerfileMatch ? dockerfileMatch[1] : null,
+      } : null;
       // vendor labels from the image repo name when the service name is generic
       const vendorFromImage = imgEntry ? (imgEntry.includes('gotenberg') ? 'Gotenberg' : imgEntry.includes('docling') ? 'Docling' : imgEntry.split('/').pop().replace(/:.*$/, '')) : null;
       const label = imgEntry && /^(gotenberg|docling|hindsight|architxt(-repo)?|postgres|redis|mongo)$/.test(vendorFromImage) && name !== vendorFromImage ? `${name} (${vendorFromImage})` : name;
-      out.push({ name: label, image: img ? img[1] : null, ports, source: f });
+      out.push({ name: label, serviceName: name, image: img ? img[1] : null, ports, source: f, dependsOn, envEntries, build });
     }
   }
   return out;
+}
+
+/** Extract COPY source dirs from a Dockerfile (repo-relative paths only). */
+function parseDockerfileCopyDirs(repo, dockerfileRel) {
+  if (!dockerfileRel) return [];
+  const text = (() => { try { return fs.readFileSync(path.join(repo.path, dockerfileRel), 'utf8'); } catch { return null; } })();
+  if (!text) return [];
+  const dirs = new Set();
+  for (const m of text.matchAll(/^COPY\s+(?:--from=\S+\s+)?([^\s]+)\s+/gm)) {
+    const src = m[1];
+    if (src === '.' || src.startsWith('--') || src.includes('*')) continue;
+    if (!/^[A-Za-z0-9_.-]/.test(src)) continue;
+    dirs.add(src.replace(/\/$/, ''));
+  }
+  return [...dirs];
 }
 
 export async function analyzeRepository(repoRef, options = {}, onProgress = () => {}) {
@@ -114,6 +157,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   // 1. import + env facts
   const det = await collectDeterministicFacts(repo, { maxFiles: options.maxFiles ?? 100000 });
   const envKeys = await collectEnvKeys(repo).catch(() => []);
+  const envKeyRefs = await collectEnvKeyRefs(repo).catch(() => []);
   onProgress('facts', { external: det.external.length, scanned: det.scannedFiles, envKeys: envKeys.length });
 
   // node builtins + ts path aliases are not externals
@@ -127,6 +171,16 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   // 3. deploy manifests → ports + container blocks
   const manifests = await scanDeployManifests(repo).catch(() => ({ files: [], exposedPorts: [] }));
   const containers = parseContainers(repo, findManifestFiles(repo.files).filter((f) => !/node_modules|tests\/e2e/i.test(f)));
+  // resolve each container's Dockerfile COPY dirs (context is relative to the compose file dir)
+  for (const c of containers) {
+    if (!c.build) { c.copyDirs = []; continue; }
+    const composeDir = path.dirname(c.source);
+    const ctx = c.build.context === '.' ? composeDir : path.join(composeDir, c.build.context);
+    const dfRel = c.build.dockerfile
+      ? (path.isAbsolute(c.build.dockerfile) ? c.build.dockerfile.slice(1) : path.join(ctx, c.build.dockerfile))
+      : path.join(ctx, 'Dockerfile');
+    c.copyDirs = parseDockerfileCopyDirs(repo, dfRel.replace(/\\/g, '/'));
+  }
   onProgress('manifests', { files: manifests.files.length, containers: containers.length, ports: manifests.exposedPorts.length });
 
   // 4. connection-string schemes from .env* / compose / config files
@@ -193,13 +247,18 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     if (id) hostToBlock.set(c.target.toLowerCase(), id);
   }
   const urls = (surface?.consumedCode ?? []).map((c) => ({ host: c.target, evidencePath: c.evidencePath }));
-  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls, routesByPart, componentOf, packageToBlock, hostToBlock }), blocks);
+  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls, routesByPart, componentOf, packageToBlock, hostToBlock, containers, envKeyRefs }), blocks);
   onProgress('edges', { edges: edges.length });
 
   // Consumed surface keeps only hosts that did NOT resolve to an identified
-  // external-service block — identified vendors live in Blocks/Relationships
-  // now, so listing them here too would double-report them.
-  const consumedHosts = (surface?.consumedCode ?? []).filter((c) => !hostToBlock.has(String(c.target).toLowerCase()));
+  // block — identified vendors live in Blocks/Relationships now, as do
+  // compose service-name URLs (they become calls edges to container blocks),
+  // so listing them here too would double-report them.
+  const serviceNames = new Set(containers.map((c) => c.serviceName).filter(Boolean));
+  const consumedHosts = (surface?.consumedCode ?? []).filter((c) => {
+    const h = String(c.target).toLowerCase();
+    return !hostToBlock.has(h) && !serviceNames.has(h);
+  });
 
   // 8. report
   const structured = compileStructuredReport({

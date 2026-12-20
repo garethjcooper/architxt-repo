@@ -130,15 +130,15 @@ test('deriveEdges only emits edges to classified blocks, deduped with counts', (
   assert.ok(edges.every((e) => names.has(e.from) && names.has(e.to)), 'every edge endpoint is a block');
 });
 
-test('filterOrphanEdges drops edges whose target block is absent (e.g. post-normalize kind change)', () => {
+test('filterOrphanEdges drops edges whose either endpoint is absent (e.g. post-normalize kind change)', () => {
   const blocks = [{ id: 'b1', name: 'Redis', kind: 'database', confidence: 'candidate', parts: [], signals: ['import'], evidence: [] }];
   const edges = [
     { from: 'server', rel: 'caches-in', to: 'Redis', count: 3, confidence: 'candidate', evidence: 'a.js' },
     { from: 'server', rel: 'stores-in', to: 'GhostDB', count: 1, confidence: 'candidate', evidence: 'b.js' },
+    { from: 'GhostPart', rel: 'serves', to: 'Redis', count: 2, confidence: 'candidate', evidence: 'c.js' },
   ];
   const kept = filterOrphanEdges(edges, blocks);
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0].to, 'Redis');
+  assert.equal(kept.length, 0, 'edges need a block on BOTH sides; neither server nor GhostPart is a block here');
 });
 
 test('compileStructuredReport renders blocks + relationships tables', () => {
@@ -161,7 +161,30 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
     'server/package.json': JSON.stringify({ name: 'demo-server', dependencies: { express: '^4', pg: '^8' } }),
     'server/index.js': `import express from 'express';\nimport pg from 'pg';\nconst app = express();\napp.get('/healthz', () => {});\nfetch('https://api.stripe.com/v1/charges');\nfetch('http://my-llm-gateway:8080/api/generate');\napp.listen(5002);\n`,
     '.env.example': 'DATABASE_URL=postgres://u:p@localhost:5432/demo\n',
-    'docker-compose.yml': 'services:\n  db:\n    image: postgres:16\n    ports:\n      - "5432:5432"\n',
+    'docker-compose.yml': [
+      'services:',
+      '  app:',
+      '    build:',
+      '      context: .',
+      '      dockerfile: Dockerfile',
+      '    image: demo:1',
+      '    depends_on:',
+      '      db:',
+      '        condition: service_started',
+      '    environment:',
+      '      WORKER_URL: "http://worker:9000"',
+      '  db:',
+      '    image: postgres:16',
+      '    ports:',
+      '      - "5432:5432"',
+      '  worker:',
+      '    image: demo-worker:1',
+      '    expose:',
+      '      - "9000"',
+      '',
+    ].join('\n'),
+    'Dockerfile': 'FROM node:24-slim\nWORKDIR /app\nCOPY server ./server\nCOPY package.json ./\n',
+    'server/worker-client.js': "const url = process.env.WORKER_URL;\nfetch(url);\n",
   });
   const result = await analyzeRepository(dir, {});
   assert.ok(result.structured.includes('## Blocks'));
@@ -174,6 +197,15 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   const consumedTargets = (result.surface.consumedHosts ?? []).map((c) => c.target);
   assert.ok(!consumedTargets.includes('api.stripe.com'), 'identified vendor removed from consumed surface');
   assert.ok(consumedTargets.includes('my-llm-gateway'), 'unidentified host stays in consumed surface');
+  // container relationships: depends_on, env-concordance call, Dockerfile COPY runs
+  const cont = (svc) => result.blocks.find((b) => b.kind === 'container' && b.serviceName === svc);
+  assert.ok(cont('app') && cont('db') && cont('worker'), 'container blocks exist');
+  const dbName = cont('db').name, workerName = cont('worker').name, appName = cont('app').name;
+  assert.ok(result.edges.some((e) => e.rel === 'depends-on' && e.from === appName && e.to === dbName), 'depends-on edge app->db');
+  assert.ok(result.edges.some((e) => e.rel === 'runs' && e.from === appName && e.to === 'demo-server'), 'runs edge app->demo-server via COPY server');
+  assert.ok(result.edges.some((e) => e.rel === 'calls' && e.to === workerName && e.from === 'demo-server'), 'calls edge demo-server->worker via WORKER_URL env concordance');
+  const names = new Set(result.blocks.map((b) => b.name));
+  assert.ok(result.edges.every((e) => names.has(e.from) && names.has(e.to)), 'every edge endpoint is a block');
   assert.ok(Array.isArray(result.surface.routes));
   assert.equal(llmEnabled(undefined), false);
 });

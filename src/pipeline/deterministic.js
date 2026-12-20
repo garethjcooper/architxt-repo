@@ -351,12 +351,13 @@ export async function collectEnvKeys(repo, opts = {}) {
  */
 export async function collectEnvKeyRefs(repo, opts = {}) {
   const maxFiles = opts.maxFiles ?? 500;
-  const headBytes = opts.headBytes ?? 8192;
+  const headBytes = opts.headBytes ?? 0; // 0 = full file: env-key regexes are cheap and keys often sit deep in config files
   const refs = new Map();
   for (const f of repo.files.filter((f) => SOURCE_EXT_RE.test(f) || /\.(env|toml|ini|yaml|yml|json)$/i.test(f)).slice(0, maxFiles)) {
     const content = await readSourceFile(repo, f);
     if (content == null) continue;
-    for (const k of extractEnvKeys(content.slice(0, headBytes))) {
+    const slice = headBytes > 0 ? content.slice(0, headBytes) : content;
+    for (const k of extractEnvKeys(slice)) {
       const key = `${k}|${f}`;
       if (!refs.has(key)) refs.set(key, { key: k, from: f });
     }

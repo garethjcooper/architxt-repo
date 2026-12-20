@@ -307,6 +307,7 @@ export function detectBlocks(input) {
     b.confidence = 'confirmed';
     b.image = c.image ?? null;
     b.ports = c.ports ?? [];
+    b.serviceName = c.serviceName ?? null;
   }
 
   // external SaaS vendors via consumed URL hosts (+ SDK concordance)
@@ -339,13 +340,14 @@ export function normalizeKinds(blocks, envKeys) {
 }
 
 /**
- * Drop edges whose target block is not in the final (post-normalization) block
- * list. resolveBlockId matches by name+kind, so a kind change (cache→database)
- * would otherwise strand edges pointing at a block that no longer exists.
+ * Drop edges whose either endpoint is not in the final (post-normalization)
+ * block list — relationships are strictly block→block. resolveBlockId matches
+ * by name+kind, so a kind change (cache→database) would otherwise strand
+ * edges pointing at a block that no longer exists.
  */
 export function filterOrphanEdges(edges, blocks) {
   const names = new Set(blocks.map((b) => b.name));
-  return edges.filter((e) => names.has(e.to));
+  return edges.filter((e) => names.has(e.to) && names.has(e.from));
 }
 
 /** package name -> block key, for edge derivation. Later tables win on collision. */
