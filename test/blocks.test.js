@@ -206,9 +206,11 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   assert.ok(result.edges.some((e) => e.rel === 'calls' && e.to === workerName && e.from === 'demo-server'), 'calls edge demo-server->worker via WORKER_URL env concordance');
   const names = new Set(result.blocks.map((b) => b.name));
   assert.ok(result.edges.every((e) => names.has(e.from) && names.has(e.to)), 'every edge endpoint is a block');
-  // #2: routes carry component attribution derived from their source file
+  // #2: routes carry component attribution (BLOCK name) and are deduped
   const r0 = result.surface.routes.find((r) => r.detail === '/healthz');
-  assert.ok(r0 && r0.component === 'server', 'route attributed to its component dir');
+  assert.ok(r0 && r0.component === 'demo-server', 'route attributed to its component block name');
+  const keys = result.surface.routes.map((r) => `${r.detail}|${r.component}`);
+  assert.equal(new Set(keys).size, keys.length, 'routes are deduped');
   // #1/#4: service blocks bounded at next service key; expose: ports captured
   assert.deepEqual(cont('db').ports, [5432], 'db ports not bleeding into neighbours');
   assert.ok(cont('worker').ports.includes(9000), 'expose: port captured for worker');

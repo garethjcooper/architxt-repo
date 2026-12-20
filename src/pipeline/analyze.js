@@ -281,11 +281,20 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     if (id) hostToBlock.set(c.target.toLowerCase(), id);
   }
   const urls = (surface?.consumedCode ?? []).map((c) => ({ host: c.target, evidencePath: c.evidencePath }));
-  // attribute each exposed route to its component dir (via its source file)
-  const exposedRoutes = (surface?.exposed ?? []).map((e) => ({
-    detail: e.detail,
-    component: e.file ? componentOf(e.file) : null,
-  }));
+  // attribute each exposed route to its component BLOCK name (not the raw dir —
+  // the Blocks table names components by manifest name, e.g. server/ -> architxt-backend),
+  // and dedupe identical (detail, component) pairs
+  const compBlockByDir = new Map(blocks.filter((b) => b.kind === 'component' && b.dir).map((b) => [b.dir, b.name]));
+  const seenRoutes = new Set();
+  const exposedRoutes = [];
+  for (const e of surface?.exposed ?? []) {
+    const dir = e.file ? componentOf(e.file) : null;
+    const comp = dir ? compBlockByDir.get(dir) ?? dir : null;
+    const key = `${e.detail}|${comp ?? ''}`;
+    if (seenRoutes.has(key)) continue;
+    seenRoutes.add(key);
+    exposedRoutes.push({ detail: e.detail, component: comp });
+  }
   const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls, routesByPart, componentOf, packageToBlock, hostToBlock, containers, envKeyRefs }), blocks);
   onProgress('edges', { edges: edges.length });
 
