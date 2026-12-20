@@ -192,8 +192,14 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     const id = resolveBlockId(c.target, blocks, pkgIndex, hostIndex);
     if (id) hostToBlock.set(c.target.toLowerCase(), id);
   }
-  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls: surface?.consumedCode ?? [], routesByPart, componentOf, packageToBlock, hostToBlock }), blocks);
+  const urls = (surface?.consumedCode ?? []).map((c) => ({ host: c.target, evidencePath: c.evidencePath }));
+  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls, routesByPart, componentOf, packageToBlock, hostToBlock }), blocks);
   onProgress('edges', { edges: edges.length });
+
+  // Consumed surface keeps only hosts that did NOT resolve to an identified
+  // external-service block — identified vendors live in Blocks/Relationships
+  // now, so listing them here too would double-report them.
+  const consumedHosts = (surface?.consumedCode ?? []).filter((c) => !hostToBlock.has(String(c.target).toLowerCase()));
 
   // 8. report
   const structured = compileStructuredReport({
@@ -214,7 +220,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
 
   return {
     structured,
-    surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts: surface.consumedCode ?? [] } : null,
+    surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts } : null,
     blocks,
     edges,
     explanation,

@@ -159,7 +159,7 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   const dir = tmpRepo({
     'package.json': JSON.stringify({ name: 'demo', workspaces: ['server'] }),
     'server/package.json': JSON.stringify({ name: 'demo-server', dependencies: { express: '^4', pg: '^8' } }),
-    'server/index.js': `import express from 'express';\nimport pg from 'pg';\nconst app = express();\napp.get('/healthz', () => {});\napp.listen(5002);\n`,
+    'server/index.js': `import express from 'express';\nimport pg from 'pg';\nconst app = express();\napp.get('/healthz', () => {});\nfetch('https://api.stripe.com/v1/charges');\nfetch('http://my-llm-gateway:8080/api/generate');\napp.listen(5002);\n`,
     '.env.example': 'DATABASE_URL=postgres://u:p@localhost:5432/demo\n',
     'docker-compose.yml': 'services:\n  db:\n    image: postgres:16\n    ports:\n      - "5432:5432"\n',
   });
@@ -169,6 +169,11 @@ test('analyzeRepository end-to-end on a synthetic repo', async () => {
   assert.ok(result.blocks.some((b) => b.kind === 'web-server' && b.name === 'Express'));
   assert.ok(result.blocks.some((b) => b.kind === 'container' && b.name.startsWith('db')));
   assert.ok(result.edges.some((e) => e.to === 'PostgreSQL' && e.from === 'demo-server'));
+  assert.ok(result.blocks.some((b) => b.kind === 'external-service' && b.name === 'Stripe'), 'stripe host becomes an external-service block');
+  assert.ok(result.edges.some((e) => e.to === 'Stripe' && e.rel === 'calls'), 'stripe host becomes a calls edge');
+  const consumedTargets = (result.surface.consumedHosts ?? []).map((c) => c.target);
+  assert.ok(!consumedTargets.includes('api.stripe.com'), 'identified vendor removed from consumed surface');
+  assert.ok(consumedTargets.includes('my-llm-gateway'), 'unidentified host stays in consumed surface');
   assert.ok(Array.isArray(result.surface.routes));
   assert.equal(llmEnabled(undefined), false);
 });
