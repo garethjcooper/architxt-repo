@@ -168,7 +168,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
 
   return {
     structured,
-    surface: surface ? { routes: surface.routes ?? [], consumedHosts: surface.consumedHosts ?? [] } : null,
+    surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts: surface.consumedCode ?? [] } : null,
     explanation,
     stats: { ...model.stats, ms: Date.now() - t0, head: repo.head },
   };
