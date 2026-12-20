@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { detectBlocks, normalizeKinds, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from '../src/pipeline/blocks.js';
+import { detectBlocks, normalizeKinds, filterOrphanEdges, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from '../src/pipeline/blocks.js';
 import { deriveEdges } from '../src/pipeline/edges.js';
 import { compileStructuredReport } from '../src/pipeline/report.js';
 import { analyzeRepository, llmEnabled, workspaceUnits } from '../src/pipeline/analyze.js';
@@ -123,6 +123,17 @@ test('deriveEdges only emits edges to classified blocks, deduped with counts', (
   assert.equal(pgEdge.count, 2);
   assert.equal(pgEdge.rel, 'stores-in');
   assert.ok(!edges.some((e) => e.to === 'lodash'), 'unclassified package creates no edge');
+});
+
+test('filterOrphanEdges drops edges whose target block is absent (e.g. post-normalize kind change)', () => {
+  const blocks = [{ id: 'b1', name: 'Redis', kind: 'database', confidence: 'candidate', parts: [], signals: ['import'], evidence: [] }];
+  const edges = [
+    { from: 'server', rel: 'caches-in', to: 'Redis', count: 3, confidence: 'candidate', evidence: 'a.js' },
+    { from: 'server', rel: 'stores-in', to: 'GhostDB', count: 1, confidence: 'candidate', evidence: 'b.js' },
+  ];
+  const kept = filterOrphanEdges(edges, blocks);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].to, 'Redis');
 });
 
 test('compileStructuredReport renders blocks + relationships tables', () => {

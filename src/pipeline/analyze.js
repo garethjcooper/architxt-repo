@@ -19,7 +19,7 @@ import { collectDeterministicFacts, collectEnvKeys, extractImportFacts } from '.
 import { collectSurfaceFacts } from './surface.js';
 import { scanDeployManifests, findManifestFiles } from './manifests.js';
 import { manifestForDir } from './tech.js';
-import { detectBlocks, normalizeKinds, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from './blocks.js';
+import { detectBlocks, normalizeKinds, filterOrphanEdges, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from './blocks.js';
 import { deriveEdges } from './edges.js';
 import { compileStructuredReport } from './report.js';
 
@@ -175,7 +175,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
     const id = resolveBlockId(c.target, blocks, pkgIndex, hostIndex);
     if (id) hostToBlock.set(c.target.toLowerCase(), id);
   }
-  const edges = deriveEdges(blocks, { externalImports, urls: surface?.consumedCode ?? [], routesByPart, partOf, packageToBlock, hostToBlock });
+  const edges = filterOrphanEdges(deriveEdges(blocks, { externalImports, urls: surface?.consumedCode ?? [], routesByPart, partOf, packageToBlock, hostToBlock }), blocks);
   onProgress('edges', { edges: edges.length });
 
   // 8. report

@@ -324,6 +324,16 @@ export function normalizeKinds(blocks, envKeys) {
   return blocks.map((b) => (b.kind === 'cache' && b.name === 'Redis' && !cacheish && !b.signals.includes('conn-string') ? { ...b, kind: 'database' } : b));
 }
 
+/**
+ * Drop edges whose target block is not in the final (post-normalization) block
+ * list. resolveBlockId matches by name+kind, so a kind change (cache→database)
+ * would otherwise strand edges pointing at a block that no longer exists.
+ */
+export function filterOrphanEdges(edges, blocks) {
+  const names = new Set(blocks.map((b) => b.name));
+  return edges.filter((e) => names.has(e.to));
+}
+
 /** package name -> block key, for edge derivation. Later tables win on collision. */
 export function buildPackageIndex() {
   const map = new Map();
