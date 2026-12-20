@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { detectBlocks, normalizeKinds, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from '../src/pipeline/blocks.js';
+import { deriveEdges } from '../src/pipeline/edges.js';
+import { compileStructuredReport } from '../src/pipeline/report.js';
+import { analyzeRepository, llmEnabled, workspaceUnits } from '../src/pipeline/analyze.js';
+
+const tmpRepo = (files) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'architxt-repo-test-'));
+  for (const [p, content] of Object.entries(files)) {
+    const full = path.join(dir, p);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  }
+  execFileSync('git', ['init', '-q', '.'], { cwd: dir });
+  execFileSync('git', ['add', '-A'], { cwd: dir });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], { cwd: dir });
+  return dir;
+};
+
+test('extractSchemes finds conn-string schemes', () => {
+  const s = extractSchemes('DATABASE_URL=postgres://u:p@db:5432/app\nREDIS_URL=redis://cache:6379\nMONGO=mongodb+srv://x.y.mongodb.net');
+  assert.ok(s.includes('postgres'));
+  assert.ok(s.includes('redis'));
+  assert.ok(s.includes('mongodb+srv'));
+});
+
+test('detectBlocks: pg import + postgres scheme + compose image → confirmed PostgreSQL', () => {
+  const blocks = detectBlocks({
+    externalImports: [{ from: 'server/src/db.js', package: 'pg' }],
+    envKeys: ['DATABASE_URL'],
+    schemes: ['postgres'],
+    urls: [],
+    containers: [{ name: 'db', image: 'postgres:16', ports: [5432], source: 'docker-compose.yml' }],
+    frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+  });
+  const pg = blocks.find((b) => b.name === 'PostgreSQL');
+  assert.ok(pg, 'PostgreSQL block present');
+  assert.equal(pg.kind, 'database');
+  assert.equal(pg.confidence, 'confirmed');
+  assert.ok(pg.signals.includes('import') && pg.signals.includes('conn-string') && pg.signals.includes('manifest'));
+});
+
+test('detectBlocks: single weak signal stays candidate (bullmq import only)', () => {
+  const blocks = detectBlocks({
+    externalImports: [{ from: 'worker/jobs.js', package: 'bullmq' }],
+    envKeys: [], schemes: [], urls: [], containers: [],
+    frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+  });
+  const q = blocks.find((b) => b.name === 'BullMQ');
+  assert.ok(q);
+  assert.equal(q.kind, 'queue');
+  assert.equal(q.confidence, 'candidate');
+});
+
+test('detectBlocks: Express dep + routes → confirmed web-server; vendor URL + SDK → confirmed', () => {
+  const blocks = detectBlocks({
+    externalImports: [
+      { from: 'server/index.js', package: 'express' },
+      { from: 'server/pay.js', package: '@stripe/stripe-node' },
+    ],
+    envKeys: [], schemes: [],
+    urls: [{ host: 'api.stripe.com', evidencePath: 'server/pay.js' }],
+    containers: [], frameworks: [{ part: 'server', tech: 'Express' }],
+    routesByPart: new Map([['server', 14]]), partOf: (f) => f.split('/')[0], listenFiles: [],
+  });
+  const web = blocks.find((b) => b.kind === 'web-server');
+  assert.equal(web.name, 'Express');
+  assert.equal(web.confidence, 'confirmed');
+  const stripe = blocks.find((b) => b.name === 'Stripe');
+  assert.equal(stripe.confidence, 'confirmed');
+  assert.ok(stripe.signals.includes('url') && stripe.signals.includes('import'));
+});
+
+test('detectBlocks: unclassified packages produce no blocks', () => {
+  const blocks = detectBlocks({
+    externalImports: [{ from: 'ui/app.tsx', package: 'lodash' }, { from: 'ui/app.tsx', package: 'react' }],
+    envKeys: [], schemes: [], urls: [], containers: [], frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+  });
+  assert.equal(blocks.length, 0);
+});
+
+test('normalizeKinds demotes Redis to database when not cache-ish', () => {
+  const cache = [{ id: 'b1', kind: 'cache', name: 'Redis', signals: ['import'], parts: [], evidence: [], confidence: 'candidate' }];
+  const [r] = normalizeKinds(cache, ['DATABASE_URL']);
+  assert.equal(r.kind, 'database');
+  const [r2] = normalizeKinds(cache, ['REDIS_URL']);
+  assert.equal(r2.kind, 'cache');
+});
+
+test('deriveEdges only emits edges to classified blocks, deduped with counts', () => {
+  const pkgIndex = buildPackageIndex();
+  const hostIndex = buildHostIndex();
+  const blocks = detectBlocks({
+    externalImports: [
+      { from: 'server/a.js', package: 'pg' },
+      { from: 'server/b.js', package: 'pg' },
+      { from: 'server/c.js', package: 'lodash' },
+    ],
+    envKeys: [], schemes: ['postgres'], urls: [{ host: 'api.stripe.com', evidencePath: 'server/pay.js' }],
+    containers: [], frameworks: [], routesByPart: new Map(), partOf: (f) => f.split('/')[0], listenFiles: [],
+  });
+  const packageToBlock = new Map();
+  for (const p of ['pg']) { const id = resolveBlockId(p, blocks, pkgIndex, hostIndex); if (id) packageToBlock.set(p, id); }
+  const hostToBlock = new Map();
+  const sid = resolveBlockId('api.stripe.com', blocks, pkgIndex, hostIndex);
+  if (sid) hostToBlock.set('api.stripe.com', sid);
+  const edges = deriveEdges(blocks, {
+    externalImports: [
+      { from: 'server/a.js', package: 'pg' },
+      { from: 'server/b.js', package: 'pg' },
+      { from: 'server/c.js', package: 'lodash' },
+    ],
+    urls: [{ host: 'api.stripe.com', evidencePath: 'server/pay.js' }],
+    routesByPart: new Map(), partOf: (f) => f.split('/')[0], packageToBlock, hostToBlock,
+  });
+  const pgEdge = edges.find((e) => e.to === 'PostgreSQL');
+  assert.ok(pgEdge, 'pg edge exists');
+  assert.equal(pgEdge.count, 2);
+  assert.equal(pgEdge.rel, 'stores-in');
+  assert.ok(!edges.some((e) => e.to === 'lodash'), 'unclassified package creates no edge');
+});
+
+test('compileStructuredReport renders blocks + relationships tables', () => {
+  const out = compileStructuredReport({
+    blocks: [{ id: 'b1', name: 'PostgreSQL', kind: 'database', confidence: 'confirmed', parts: ['server'], signals: ['import', 'manifest'], evidence: ['pg imported in server/src/db.js'] }],
+    edges: [{ from: 'server', rel: 'stores-in', to: 'PostgreSQL', count: 3, confidence: 'confirmed', evidence: 'server/a.js' }],
+    surface: { routes: ['/v1/analyze'], consumedHosts: ['api.stripe.com'] },
+    stats: { files: 10, ms: 5, head: 'abc' },
+  });
+  assert.match(out, /## Blocks/);
+  assert.match(out, /\| PostgreSQL \| database \| confirmed \| server \|/);
+  assert.match(out, /## Relationships/);
+  assert.match(out, /\| server \| stores-in \| PostgreSQL \| 3 \|/);
+  assert.match(out, /## Surface/);
+});
+
+test('analyzeRepository end-to-end on a synthetic repo', async () => {
+  const dir = tmpRepo({
+    'package.json': JSON.stringify({ name: 'demo', workspaces: ['server'] }),
+    'server/package.json': JSON.stringify({ name: 'demo-server', dependencies: { express: '^4', pg: '^8' } }),
+    'server/index.js': `import express from 'express';\nimport pg from 'pg';\nconst app = express();\napp.get('/healthz', () => {});\napp.listen(5002);\n`,
+    '.env.example': 'DATABASE_URL=postgres://u:p@localhost:5432/demo\n',
+    'docker-compose.yml': 'services:\n  db:\n    image: postgres:16\n    ports:\n      - "5432:5432"\n',
+  });
+  const result = await analyzeRepository(dir, {});
+  assert.ok(result.structured.includes('## Blocks'));
+  assert.ok(result.blocks.some((b) => b.name === 'PostgreSQL' && b.confidence === 'confirmed'));
+  assert.ok(result.blocks.some((b) => b.kind === 'web-server' && b.name === 'Express'));
+  assert.ok(result.blocks.some((b) => b.kind === 'container' && b.name.startsWith('db')));
+  assert.ok(result.edges.some((e) => e.to === 'PostgreSQL' && e.from === 'server'));
+  assert.ok(Array.isArray(result.surface.routes));
+  assert.equal(llmEnabled(undefined), false);
+});
+
+test('workspaceUnits expands workspaces globs to named parts', async () => {
+  const dir = tmpRepo({
+    'package.json': JSON.stringify({ name: 'mono', workspaces: ['packages/*', 'server'] }),
+    'packages/aql/package.json': JSON.stringify({ name: '@mono/aql' }),
+    'server/package.json': JSON.stringify({ name: 'mono-server', dependencies: { express: '^4' } }),
+    'server/index.js': "import express from 'express';\n",
+  });
+  const repo = { path: dir, files: ['package.json', 'packages/aql/package.json', 'server/package.json', 'server/index.js'] };
+  const units = await workspaceUnits(repo);
+  const names = units.map((u) => u.manifest?.name).sort();
+  assert.deepEqual(names, ['aql', 'mono-server']);
+});

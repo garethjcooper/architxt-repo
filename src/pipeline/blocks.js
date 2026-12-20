@@ -1,0 +1,365 @@
+/**
+ * blocks.js — deterministic architectural building-block detection.
+ *
+ * Pure functions of repo HEAD. Four concordance signals are combined:
+ *   1. imports   — driver/ORM/framework/queue package names (per-language tables)
+ *   2. schemes   — connection-string schemes in .env* / compose / source literals
+ *                   (postgres://, mongodb+srv://, redis://, amqp://, ...)
+ *   3. env keys  — DATABASE_URL, POSTGRES_*, REDIS_URL, CACHE_*, ...
+ *   4. manifests — compose/k8s service images (postgres:16, redis:7, ...)
+ * 1 agreeing signal  -> confidence 'candidate'
+ * 2+ agreeing signals -> confidence 'confirmed'
+ * Signals never invent a block: a block exists only if ≥1 signal fired.
+ */
+
+// ── Classification tables ────────────────────────────────────────────────────
+// pkgs: package names across ecosystems (npm / pip / go / crates / maven / nuget / gems)
+// schemes: URL/DSN schemes; images: compose/k8s image repo names (prefix match)
+
+const DATASTORES = [
+  { name: 'PostgreSQL', kind: 'database',
+    pkgs: ['pg', 'pg-pool', 'pg-promise', 'postgres', '@vercel/postgres', 'psycopg', 'psycopg2', 'psycopg2-binary', 'asyncpg', 'pg8000', 'github.com/lib/pq', 'github.com/jackc/pgx/v4', 'github.com/jackc/pgx/v5', 'tokio-postgres', 'Npgsql', 'org.postgresql', 'postgresql'],
+    schemes: ['postgres', 'postgresql', 'cockroachdb'],
+    images: ['postgres', 'postgis/postgis', 'cockroachdb/cockroach'],
+    env: [/^DATABASE_URL$/, /^POSTGRES/, /^PGHOST/, /^PGUSER/] },
+  { name: 'MySQL', kind: 'database',
+    pkgs: ['mysql', 'mysql2', 'pymysql', 'mysqlclient', 'mysql-connector-java', 'mysql-connector-j', 'go-sql-driver/mysql', 'Pomelo.EntityFrameworkCore.MySql', 'diesel/mysql'],
+    schemes: ['mysql', 'mariadb'],
+    images: ['mysql', 'mariadb'],
+    env: [/^MYSQL/, /^DATABASE_URL$/] },
+  { name: 'MongoDB', kind: 'database',
+    pkgs: ['mongodb', 'mongoose', 'motor', 'pymongo', 'mongo-java-driver', 'MongoDB.Driver', 'mongodb-driver-sync'],
+    schemes: ['mongodb', 'mongodb+srv'],
+    images: ['mongo'],
+    env: [/^MONGO/, /^MONGODB/] },
+  { name: 'Redis', kind: 'cache',
+    pkgs: ['redis', 'ioredis', 'aioredis', 'redis-py', 'github.com/redis/go-redis', 'github.com/redis/go-redis/v9', 'Jedis', 'StackExchange.Redis'],
+    schemes: ['redis', 'rediss'],
+    images: ['redis', 'valkey/valkey'],
+    env: [/^REDIS/, /^CACHE/] },
+  { name: 'SQLite', kind: 'database',
+    pkgs: ['better-sqlite3', 'sql.js', 'better-sqlite3', 'sqlx/sqlite', 'Microsoft.Data.Sqlite', 'diesel/sqlite'],
+    schemes: ['sqlite', 'file'],
+    images: [],
+    env: [] },
+  { name: 'SQL Server', kind: 'database',
+    pkgs: ['mssql', 'tedious', 'pyodbc', 'Microsoft.Data.SqlClient', 'sqlserver'],
+    schemes: ['mssql', 'sqlserver'],
+    images: ['mcr.microsoft.com/mssql/server'],
+    env: [/^MSSQL/, /^SQLSERVER/] },
+  { name: 'Elasticsearch', kind: 'search',
+    pkgs: ['@elastic/elasticsearch', 'elasticsearch', 'elasticsearch8', '@nestjs/elasticsearch'],
+    schemes: [],
+    images: ['elasticsearch', 'docker.elastic.co/elasticsearch/elasticsearch'],
+    env: [/^ELASTICSEARCH/, /^ES_URL/] },
+  { name: 'DynamoDB', kind: 'database',
+    pkgs: ['@aws-sdk/client-dynamodb', 'aws-sdk', 'boto3'],
+    schemes: [],
+    images: ['amazon/dynamodb-local'],
+    env: [/^DYNAMODB/, /^AWS_REGION/] },
+  { name: 'Cassandra', kind: 'database',
+    pkgs: ['cassandra-driver'],
+    schemes: ['cassandra'],
+    images: ['cassandra'],
+    env: [/^CASSANDRA/] },
+  { name: 'Neo4j', kind: 'database',
+    pkgs: ['neo4j-driver'],
+    schemes: ['neo4j', 'bolt', 'bolt+s'],
+    images: ['neo4j'],
+    env: [/^NEO4J/] },
+  { name: 'ClickHouse', kind: 'database',
+    pkgs: ['@clickhouse/client'],
+    schemes: ['clickhouse'],
+    images: ['clickhouse/clickhouse-server'],
+    env: [/^CLICKHOUSE/] },
+];
+
+// ORM / query-builder only: real type unknown without config → candidate SQL block.
+const ORMS = [
+  { name: 'Prisma', pkgs: ['prisma', '@prisma/client'] },
+  { name: 'Sequelize', pkgs: ['sequelize'] },
+  { name: 'TypeORM', pkgs: ['typeorm'] },
+  { name: 'Knex', pkgs: ['knex'] },
+  { name: 'SQLAlchemy', pkgs: ['sqlalchemy'] },
+  { name: 'Django ORM', pkgs: ['django'] },
+  { name: 'SQLx', pkgs: ['sqlx'] },
+  { name: 'Diesel', pkgs: ['diesel'] },
+  { name: 'Entity Framework', pkgs: ['Microsoft.EntityFrameworkCore'] },
+  { name: 'ActiveRecord', pkgs: ['activerecord'] },
+  { name: 'GORM', pkgs: ['gorm.io/gorm'] },
+];
+
+const QUEUES = [
+  { name: 'BullMQ', kind: 'queue', pkgs: ['bullmq', 'bull'], env: [/^QUEUE/, /^BULL/], broker: 'Redis' },
+  { name: 'Celery', kind: 'queue', pkgs: ['celery'], env: [/^CELERY/], broker: 'RabbitMQ / Redis' },
+  { name: 'RabbitMQ', kind: 'queue', pkgs: ['amqplib', 'amqp.node', 'pika'], schemes: ['amqp', 'amqps'], images: ['rabbitmq'], env: [/^AMQP/, /^RABBITMQ/] },
+  { name: 'Kafka', kind: 'queue', pkgs: ['kafkajs', 'kafka-python'], schemes: ['kafka'], images: ['kafka', 'confluentinc/cp-kafka', 'apache/kafka'], env: [/^KAFKA/] },
+];
+
+const WEB_FRAMEWORKS = [
+  { name: 'Express', pkgs: ['express'] },
+  { name: 'Fastify', pkgs: ['fastify'] },
+  { name: 'Koa', pkgs: ['koa'] },
+  { name: 'Hono', pkgs: ['hono'] },
+  { name: 'NestJS', pkgs: ['@nestjs/core', '@nestjs/platform-express'] },
+  { name: 'Next.js', pkgs: ['next'] },
+  { name: 'FastAPI', pkgs: ['fastapi'] },
+  { name: 'Django', pkgs: ['django'] },
+  { name: 'Flask', pkgs: ['flask'] },
+  { name: 'Starlette', pkgs: ['starlette'] },
+  { name: 'Gin', pkgs: ['github.com/gin-gonic/gin'] },
+  { name: 'Echo', pkgs: ['github.com/labstack/echo'] },
+  { name: 'Fiber', pkgs: ['github.com/gofiber/fiber'] },
+  { name: 'Spring Boot', pkgs: ['spring-boot-starter-web', 'org.springframework.boot'] },
+  { name: 'ASP.NET Core', pkgs: ['Microsoft.AspNetCore'] },
+];
+
+const DAEMONS = [
+  { name: 'node-cron scheduler', pkgs: ['node-cron', 'cron'] },
+  { name: 'Celery worker', pkgs: ['celery'] },
+  { name: 'BullMQ worker', pkgs: ['bullmq'] },
+  { name: 'CLI entrypoint', pkgs: [], bin: true },
+];
+
+const STORAGE = [
+  { name: 'File uploads', pkgs: ['multer', 'busboy', 'formidable'] },
+  { name: 'AWS S3', pkgs: ['@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner'], images: ['minio/minio'], env: [/^S3_/, /^AWS_S3/] },
+];
+
+const AUTH = [
+  { name: 'Passport', pkgs: ['passport', '@nestjs/passport', 'passport-jwt'] },
+  { name: 'JWT', pkgs: ['jsonwebtoken', 'jose', 'pyjwt', 'PyJWT'] },
+  { name: 'OAuth / OIDC', pkgs: ['next-auth', 'openid-client', 'auth0', '@auth0/nextjs-auth0'], images: ['keycloak/keycloak', 'quay.io/keycloak/keycloak', 'authentik'] },
+  { name: 'Password hashing', pkgs: ['bcrypt', 'bcryptjs', 'argon2', 'passlib'] },
+];
+
+// Known third-party SaaS vendors: URL host (suffix match) → service name.
+const VENDORS = [
+  [/\.stripe\.com$|^api\.stripe\.com$/, 'Stripe', ['@stripe/stripe-node', 'stripe']],
+  [/\.openai\.com$|^api\.openai\.com$/, 'OpenAI', ['openai']],
+  [/anthropic\.com$/, 'Anthropic', ['@anthropic-ai/sdk']],
+  [/\.supabase\.co$/, 'Supabase', ['@supabase/supabase-js', 'supabase']],
+  [/sendgrid\.com$/, 'SendGrid', ['@sendgrid/mail', 'sendgrid']],
+  [/twilio\.com$/, 'Twilio', ['twilio']],
+  [/\.amazonaws\.com$/, 'AWS', ['aws-sdk', 'boto3', '@aws-sdk/client-s3']],
+  [/googleapis\.com$/, 'Google APIs', ['googleapis', '@google-cloud/storage']],
+  [/huggingface\.co$/, 'Hugging Face', ['huggingface', '@huggingface/inference']],
+  [/slack\.com$/, 'Slack', ['@slack/web-api']],
+  [/api\.github\.com$|^github\.com\/api/, 'GitHub API', ['@octokit/rest', 'octokit']],
+  [/pinecone\.io$/, 'Pinecone', ['@pinecone-database/pinecone']],
+  [/qdrant\.tech$/, 'Qdrant', ['qdrant-client']],
+  [/api\.replicate\.com$|replicate\.com$/, 'Replicate', ['replicate']],
+  [/gotenberg/, 'Gotenberg', []],
+  [/docling/, 'Docling', ['docling']],
+  [/meilisearch/, 'Meilisearch', ['meilisearch']],
+  [/mongodb\.net$/, 'MongoDB Atlas', []],
+];
+
+const SCHEME_KIND = {
+  postgres: 'PostgreSQL', postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MySQL',
+  mongodb: 'MongoDB', 'mongodb+srv': 'MongoDB', redis: 'Redis', rediss: 'Redis',
+  mssql: 'SQL Server', sqlserver: 'SQL Server', sqlite: 'SQLite',
+  amqp: 'RabbitMQ', amqps: 'RabbitMQ', kafka: 'Kafka', neo4j: 'Neo4j',
+  bolt: 'Neo4j', clickhouse: 'ClickHouse', elasticsearch: 'Elasticsearch', s3: 'AWS S3',
+};
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+const SCHEME_RE = /\b([a-z][a-z0-9+.-]{1,15}):\/\/[^\s'"`)]+/gi;
+
+/** Extract connection-string schemes from text (env values, compose, source literals). */
+export function extractSchemes(text) {
+  const out = new Set();
+  for (const m of String(text).matchAll(SCHEME_RE)) out.add(m[1].toLowerCase());
+  return [...out];
+}
+
+function imgMatches(image, entry) {
+  const repo = String(image || '').toLowerCase();
+  return (entry.images ?? []).some((im) => repo === im || repo.endsWith('/' + im) || repo.includes(im));
+}
+
+/**
+ * @param input {
+ *   externalImports: Array<{from: string, package: string}>,
+ *   envKeys: string[],
+ *   schemes: string[],
+ *   urls: Array<{host: string, evidencePath: string}>,
+ *   containers: Array<{name: string, image: string|null, ports: number[], source: string}>,
+ *   frameworks: Array<{part: string, tech: string|null}>,
+ *   routesByPart: Map<string, number>,
+ *   partOf: (file: string) => string,
+ *   listenFiles: Array<{part: string, file: string}>,
+ * }
+ * @returns Array<{id, kind, name, confidence, signals: string[], parts: string[], evidence: string[]}>
+ */
+export function detectBlocks(input) {
+  const blocks = new Map(); // key -> block
+  const add = (kind, name, signal, part, evidence) => {
+    const key = `${kind}:${name.toLowerCase()}`;
+    let b = blocks.get(key);
+    if (!b) {
+      b = { id: `b${blocks.size + 1}`, kind, name, signals: new Set(), parts: new Set(), evidence: new Set(), confidence: 'candidate' };
+      blocks.set(key, b);
+    }
+    b.signals.add(signal);
+    if (part) b.parts.add(part);
+    if (evidence) b.evidence.add(evidence);
+    if (b.signals.size >= 2) b.confidence = 'confirmed';
+    return b;
+  };
+
+  const pkgIndex = new Map(); // package -> [{from, part}]
+  for (const e of input.externalImports ?? []) {
+    if (!pkgIndex.has(e.package)) pkgIndex.set(e.package, []);
+    pkgIndex.get(e.package).push({ from: e.from, part: input.partOf(e.from) });
+  }
+  const hasPkg = (p) => pkgIndex.has(p);
+  const partsOfPkg = (p) => [...new Set((pkgIndex.get(p) ?? []).map((x) => x.part))];
+  const evOfPkg = (p) => (pkgIndex.get(p) ?? [])[0]?.from;
+
+  // 1+2+3: datastores via packages / schemes / env keys
+  for (const ds of DATASTORES) {
+    let hit = false;
+    for (const p of ds.pkgs) if (hasPkg(p)) {
+      hit = true;
+      add(ds.kind, ds.name, 'import', null, `${p} imported in ${evOfPkg(p)}`);
+      for (const part of partsOfPkg(p)) add(ds.kind, ds.name, 'import', part, `${p} in ${part}`);
+    }
+    for (const s of input.schemes ?? []) {
+      if (ds.schemes.includes(s)) { hit = true; add(ds.kind, ds.name, 'conn-string', null, `${s}:// connection string`); }
+    }
+    for (const k of input.envKeys ?? []) {
+      if (ds.env.some((re) => re.test(k))) { hit = true; add(ds.kind, ds.name, 'env-key', null, k); }
+    }
+    for (const c of input.containers ?? []) {
+      if (c.image && imgMatches(c.image, ds)) { hit = true; add(ds.kind, ds.name, 'manifest', null, `image ${c.image} in ${c.source}`); }
+    }
+    void hit;
+  }
+
+  // ORMs → generic SQL database candidate (type unknown without config)
+  for (const orm of ORMS) {
+    for (const p of orm.pkgs) if (hasPkg(p)) {
+      add('database', `SQL via ${orm.name}`, 'import', null, `${p} imported in ${evOfPkg(p)}`);
+      for (const part of partsOfPkg(p)) add('database', `SQL via ${orm.name}`, 'import', part, `${p} in ${part}`);
+    }
+  }
+
+  // queues / brokers
+  for (const q of QUEUES) {
+    for (const p of q.pkgs) if (hasPkg(p)) {
+      add('queue', q.name, 'import', null, `${p} imported in ${evOfPkg(p)}`);
+      for (const part of partsOfPkg(p)) add('queue', q.name, 'import', part, `${p} in ${part}`);
+    }
+    for (const s of input.schemes ?? []) if (q.schemes?.includes(s)) add('queue', q.name, 'conn-string', null, `${s}:// connection string`);
+    for (const c of input.containers ?? []) if (c.image && imgMatches(c.image, q)) add('queue', q.name, 'manifest', null, `image ${c.image} in ${c.source}`);
+  }
+
+  // web servers: framework dep + route/listen evidence
+  for (const wf of WEB_FRAMEWORKS) {
+    for (const p of wf.pkgs) if (hasPkg(p)) {
+      const parts = partsOfPkg(p);
+      const served = parts.filter((part) => (input.routesByPart?.get(part) ?? 0) > 0 || (input.listenFiles ?? []).some((l) => l.part === part));
+      const b = add('web-server', wf.name, 'import', parts[0] ?? null, `${p} imported in ${evOfPkg(p)}`);
+      for (const part of parts) add('web-server', wf.name, 'import', part, `${p} in ${part}`);
+      for (const part of served) add('web-server', wf.name, 'routes', part, `${input.routesByPart.get(part)} routes / listen() in ${part}`);
+      if (served.length) b.confidence = 'confirmed';
+    }
+  }
+
+  // daemons / workers (heuristic — always candidate unless manifest confirms)
+  for (const d of DAEMONS) {
+    if (!d.pkgs.length) continue;
+    for (const p of d.pkgs) if (hasPkg(p)) {
+      add('daemon', d.name, 'import', null, `${p} imported in ${evOfPkg(p)}`);
+      for (const part of partsOfPkg(p)) add('daemon', d.name, 'import', part, `${p} in ${part}`);
+    }
+  }
+
+  // storage / auth
+  for (const s of STORAGE) {
+    for (const p of s.pkgs) if (hasPkg(p)) add('storage', s.name, 'import', null, `${p} imported in ${evOfPkg(p)}`);
+    for (const c of input.containers ?? []) if (c.image && imgMatches(c.image, s)) add('storage', s.name, 'manifest', null, `image ${c.image} in ${c.source}`);
+  }
+  for (const a of AUTH) {
+    for (const p of a.pkgs) if (hasPkg(p)) add('auth', a.name, 'import', null, `${p} imported in ${evOfPkg(p)}`);
+    for (const c of input.containers ?? []) if (c.image && imgMatches(c.image, a)) add('auth', a.name, 'manifest', null, `image ${c.image} in ${c.source}`);
+  }
+
+  // containers from manifests — always confirmed
+  for (const c of input.containers ?? []) {
+    const b = add('container', c.name, 'manifest', null, `${c.image ?? 'no image'} in ${c.source}${c.ports?.length ? ` ports ${c.ports.join(',')}` : ''}`);
+    b.confidence = 'confirmed';
+    b.image = c.image ?? null;
+    b.ports = c.ports ?? [];
+  }
+
+  // external SaaS vendors via consumed URL hosts (+ SDK concordance)
+  const sdkSet = new Set(input.externalImports?.map((e) => e.package) ?? []);
+  for (const u of input.urls ?? []) {
+    const host = String(u.host).toLowerCase();
+    for (const [re, name, sdks] of VENDORS) {
+      if (!re.test(host)) continue;
+      const sdkHit = sdks.find((s) => sdkSet.has(s));
+      add('external-service', name, 'url', null, `${host} in ${u.evidencePath}`);
+      if (sdkHit) add('external-service', name, 'import', null, `${sdkHit} SDK imported`);
+    }
+  }
+
+  const out = [...blocks.values()].map((b) => ({
+    ...b,
+    signals: [...b.signals].sort(),
+    parts: [...b.parts].sort(),
+    evidence: [...b.evidence].sort(),
+  }));
+  const kindOrder = ['web-server', 'daemon', 'container', 'database', 'cache', 'queue', 'storage', 'search', 'auth', 'external-service'];
+  out.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.name.localeCompare(b.name));
+  return out;
+}
+
+/** Rename cache-kind Redis to database when no cache-ish signal exists (pure datastore use). */
+export function normalizeKinds(blocks, envKeys) {
+  const cacheish = (envKeys ?? []).some((k) => /^(CACHE|QUEUE|BULL|REDIS_URL)/.test(k));
+  return blocks.map((b) => (b.kind === 'cache' && b.name === 'Redis' && !cacheish && !b.signals.includes('conn-string') ? { ...b, kind: 'database' } : b));
+}
+
+/** package name -> block key, for edge derivation. Later tables win on collision. */
+export function buildPackageIndex() {
+  const map = new Map();
+  const put = (pkgs, key) => { for (const p of pkgs ?? []) map.set(p, key); };
+  for (const ds of DATASTORES) put(ds.pkgs, `datastore:${ds.name}`);
+  for (const q of QUEUES) put(q.pkgs, `queue:${q.name}`);
+  for (const w of WEB_FRAMEWORKS) put(w.pkgs, `web:${w.name}`);
+  for (const s of STORAGE) put(s.pkgs, `storage:${s.name}`);
+  for (const a of AUTH) put(a.pkgs, `auth:${a.name}`);
+  for (const o of ORMS) put(o.pkgs, `orm:${o.name}`);
+  return map;
+}
+
+/** url host -> block key (first matching vendor regex wins). */
+export function buildHostIndex() {
+  const map = new Map();
+  for (const [re, name] of VENDORS) map.set(re, `vendor:${name}`);
+  return map;
+}
+
+/** Resolve a package name or url host to a detected block id. */
+export function resolveBlockId(packageOrHost, blocks, pkgIndex, hostIndex) {
+  const isHost = packageOrHost.includes('.');
+  if (!isHost) {
+    const key = pkgIndex.get(packageOrHost);
+    if (!key) return null;
+    const [kindPrefix, name] = key.split(/:(.+)/);
+    const b = blocks.find((x) => x.name.toLowerCase() === name.toLowerCase() && (kindPrefix === 'datastore' ? ['database', 'cache', 'search'].includes(x.kind) : kindPrefix === 'orm' ? x.kind === 'database' : x.kind === ({ queue: 'queue', web: 'web-server', storage: 'storage', auth: 'auth' }[kindPrefix] ?? x.kind)));
+    return b?.id ?? null;
+  }
+  const host = packageOrHost.toLowerCase();
+  for (const [re, key] of hostIndex) {
+    if (re.test(host)) {
+      const name = key.split(/:(.+)/)[1];
+      return blocks.find((x) => x.kind === 'external-service' && x.name === name)?.id ?? null;
+    }
+  }
+  return null;
+}

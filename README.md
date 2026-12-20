@@ -1,15 +1,47 @@
 # architxt-repo
 
-Deterministic repository → architecture service for architxt. The graph
-(nodes, edges, groups, externals) is a **pure function of repo HEAD** — no
-LLM involved. An optional LLM pass adds a one-paragraph explanation and is
-**off by default**.
+Deterministic repository → **architectural building blocks** service for
+architxt. The block list and part↔block relationships are a **pure function
+of repo HEAD** — no LLM involved. An optional LLM pass adds a one-paragraph
+explanation and is **off by default**.
+
+## What it detects
+
+Blocks are classified from four concordance signals — imports, connection-string
+schemes, env keys, and deploy-manifest images. Two or more agreeing signals →
+`confirmed`; a single signal stays `candidate`.
+
+| Kind | Examples |
+|---|---|
+| `web-server` | Express, Fastify, NestJS, Next.js, FastAPI, Django, Flask, Gin, Spring, ASP.NET |
+| `database` | PostgreSQL, MySQL, MongoDB, SQLite, SQL Server, DynamoDB, Cassandra, Neo4j, ClickHouse, SQL-via-ORM |
+| `cache` | Redis (cache-flavoured env keys) |
+| `queue` | BullMQ, Celery, RabbitMQ, Kafka |
+| `container` | one per compose service (image, ports, source file) |
+| `storage` | file uploads (multer/busboy), AWS S3 / MinIO |
+| `search` | Elasticsearch |
+| `auth` | Passport, JWT, OAuth/OIDC (Keycloak…), password hashing |
+| `external-service` | known SaaS vendors via consumed URL hosts + SDK (Stripe, OpenAI, Anthropic, Supabase, SendGrid, AWS, …) |
+| `daemon` | cron/workers (node-cron, Celery, BullMQ workers) — candidate only |
+
+Edges are only emitted when the target is a classified block — unclassified
+packages (lodash, react, …) never create edges.
 
 ## Run
 
 ```
 ARCHITXT_REPO_PORT=5002 npm start
 ```
+
+## API
+
+- `POST /v1/analyze` — `{ repo, maxFiles?, explain? }`
+  → `{ structured, surface, blocks, edges, explanation, stats }`
+  - `structured`: markdown with `## Blocks`, `## Relationships`, `## Surface` tables
+  - `surface`: `{ routes: string[], consumedHosts: [...] }` (unchanged contract)
+  - `stats`: `{ files, imports, blocks, edges, ms, head }`
+- `POST /v1/cache/clear` → `{ ok: true }`
+- `GET /healthz` → `{ ok: true }`
 
 ## LLM (optional)
 
@@ -22,39 +54,10 @@ ARCHITXT_REPO_PORT=5002 npm start
 | `ARCHITXT_REPO_LLM_TEMPERATURE` | `0` | sampling temperature |
 
 With the LLM off, `POST /v1/analyze` returns the full deterministic report
-with `explanation: null`.
+with `explanation: null`. The LLM never decides structure.
 
-## API
-
-- `POST /v1/analyze` — `{ repo, maxBlocks?, depth?: overview|detailed|everything|all, maxFiles?, explain? }`
-  → `{ structured, surface, explanation, stats }`
-- `POST /v1/cache/clear` — clear the repo cache
-- `GET /healthz`
-
-## Configuration (all env vars)
-
-| Env var | Default | Meaning |
-|---|---|---|
-| `ARCHITXT_REPO_PORT` | `5002` | listen port |
-| `ARCHITXT_REPO_LOG_LEVEL` | `info` | `debug` adds verbose stage logging |
-| `ARCHITXT_REPO_LLM` | `0` (off) | `1` enables the explanation pass |
-| `ARCHITXT_REPO_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
-| `ARCHITXT_REPO_LLM_API_KEY` | — | API key (required when LLM on) |
-| `ARCHITXT_REPO_LLM_MODEL` | `gpt-4o-mini` | model |
-| `ARCHITXT_REPO_LLM_TEMPERATURE` | `0` | sampling temperature |
-| `ARCHITXT_REPO_GIT_TOKEN` | — | token injected into https git remotes |
-| `ARCHITXT_REPO_REPOS_CACHE_DIR` | `~/.cache/architxt-repo/repos` | clone cache location |
-| `ARCHITXT_REPO_REPOS_FETCH_INTERVAL_MS` | `60000` | re-fetch interval for cached clones |
-| `ARCHITXT_REPO_TS_PARSER` | `1` | tree-sitter AST parsing on/off |
-| `ARCHITXT_REPO_TS_GRAMMAR_DIR` | bundled | tree-sitter grammar dir override |
-
-## Pipeline
+## Test
 
 ```
-repo-read → scanner (tree-sitter AST, 36 langs, regex fallback)
-  → deterministic facts (imports incl. dotted/package resolution, symbols, env)
-  → grouping (OFK-style folder tree + per-box budget + Louvain folding + more-box)
-  → externals (packages, hosts, env-derived services) + callsites
-  → report (table)
-  → [optional] LLM explanation paragraph
+npm test
 ```

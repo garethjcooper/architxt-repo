@@ -1,27 +1,27 @@
 /**
- * analyze.js — clean orchestrator for architxt-repo.
+ * analyze.js — blocks-first orchestrator for architxt-repo.
  *
  * DETERMINISTIC (pure function of repo HEAD, no LLM):
- *   repo-read -> facts (AST+regex scanner) -> buildMap (OFK-style tree)
- *   -> externals/callsites attached -> report (table)
+ *   repo-read -> import/env facts (deterministic.js) -> surface routes/hosts
+ *   (surface.js) -> deploy manifests (manifests.js) -> detectBlocks (blocks.js)
+ *   -> deriveEdges (edges.js) -> table report (report.js)
  *
  * OPTIONAL LLM (off unless explain=true or ARCHITXT_REPO_LLM=1):
  *   one explanation paragraph. Never decides structure.
+ *
+ * HTTP contract unchanged: { structured, surface, explanation, stats }.
  */
 
-import { resolveRepository, readSourceFile } from './repo-read.js';
 import fs from 'node:fs';
 import path from 'node:path';
-function readSourceFileSync(repo, filePath) {
-  try { return fs.readFileSync(path.join(repo.path, filePath), 'utf8'); } catch { return null; }
-}
-import { collectDeterministicFacts, collectEnvKeys, collectEnvKeyRefs } from './deterministic.js';
-import { buildMap } from './build.js';
-import { buildExternalNodes, deriveInternalModules } from './externals.js';
-import { collectCallSiteFacts } from './callsites.js';
+import { resolveRepository, readSourceFile } from './repo-read.js';
+import { collectDeterministicFacts, collectEnvKeys, extractImportFacts } from './deterministic.js';
 import { collectSurfaceFacts } from './surface.js';
+import { scanDeployManifests, findManifestFiles } from './manifests.js';
+import { manifestForDir } from './tech.js';
+import { detectBlocks, normalizeKinds, buildPackageIndex, buildHostIndex, resolveBlockId, extractSchemes } from './blocks.js';
+import { deriveEdges } from './edges.js';
 import { compileStructuredReport } from './report.js';
-import { techForDir, manifestForDir } from './tech.js';
 
 export function llmEnabled(requested) {
   if (typeof requested === 'boolean') return requested;
@@ -29,37 +29,19 @@ export function llmEnabled(requested) {
   return !['0', 'false', 'off', 'no'].includes(raw);
 }
 
-/** Manifest-derived info per top-level part dir: display name + tech label. */
-async function techMap(repo) {
-  const out = {};
-  for (const unit of await workspaceUnits(repo)) out[unit.dir] = unit.manifest;
-  return out;
-}
+const SRC_ROUTE_RE = /\.(mjs|cjs|js|ts|tsx|jsx|py)$/i;
 
-/**
- * OFK-style unit discovery: enumerate workspace packages from the root
- * package.json `workspaces` globs (e.g. ["packages/*", "server", "ui"]).
- * Each workspace package becomes its own top-level unit addressed by its
- * real dir (packages/aql, server, ui); non-workspace top-level dirs still
- * appear as units. Returns [{ dir, manifest: {name, rawName, tech} }].
- */
+/** Same workspace-unit discovery as before: workspaces globs + top-level dirs. */
 export async function workspaceUnits(repo) {
-  const rootPkgText = await (async () => {
-    try { return (await import('node:fs')).readFileSync((await import('node:path')).join(repo.path, 'package.json'), 'utf8'); }
-    catch { return null; }
-  })();
   let globs = [];
-  if (rootPkgText) {
-    try {
-      const w = JSON.parse(rootPkgText).workspaces;
-      globs = Array.isArray(w) ? w : (w?.packages ?? []);
-    } catch { /* not a workspace root */ }
-  }
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const units = new Map(); // dir -> manifest
+  try {
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(repo.path, 'package.json'), 'utf8'));
+    const w = rootPkg.workspaces;
+    globs = Array.isArray(w) ? w : (w?.packages ?? []);
+  } catch { /* not a workspace root */ }
+  const units = new Map();
   const expand = (g) => {
-    if (!g.includes('*')) { if (fs.existsSync(path.join(repo.path, g))) return [g]; return []; }
+    if (!g.includes('*')) return fs.existsSync(path.join(repo.path, g)) ? [g] : [];
     const base = g.split('*')[0].replace(/\/$/, '');
     try {
       return fs.readdirSync(path.join(repo.path, base || '.')).filter((d) => !d.startsWith('.')).map((d) => `${base}/${d}`.replace(/^\//, ''));
@@ -69,11 +51,49 @@ export async function workspaceUnits(repo) {
     const m = await manifestForDir(repo.path, g).catch(() => null);
     if (m) units.set(g, m);
   }
-  // any remaining top-level dirs that aren't workspace units
-  for (const d of [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.')))]) {
+  const globBases = new Set(globs.filter((g) => g.includes('*')).map((g) => g.split('*')[0].replace(/\/$/, '')));
+  for (const d of [...new Set(repo.files.map((f) => f.split('/')[0]).filter((s) => s && !s.includes('.') && !globBases.has(s)))]) {
     if (!units.has(d)) units.set(d, await manifestForDir(repo.path, d).catch(() => null));
   }
   return [...units.entries()].map(([dir, manifest]) => ({ dir, manifest }));
+}
+
+/** Longest workspace-unit dir that contains the file. */
+function makePartOf(units) {
+  const dirs = units.map((u) => u.dir).sort((a, b) => b.length - a.length);
+  return (file) => {
+    for (const d of dirs) if (file === d || file.startsWith(d + '/')) return d;
+    return null; // files outside any known unit contribute no part
+  };
+}
+
+/** Parse compose files into container blocks (only under top-level `services:`). */
+function parseContainers(repo, manifestFiles) {
+  const out = [];
+  const readSync = (f) => { try { return fs.readFileSync(path.join(repo.path, f), 'utf8'); } catch { return null; } };
+  for (const f of manifestFiles) {
+    const text = readSync(f);
+    if (!text || !/docker-compose/i.test(f)) continue;
+    // isolate the top-level services: block (2-space keys) from any following
+    // top-level key (volumes:, networks:, …) which must not be read as services
+    const svcMatch = text.match(/^services:\s*$/m);
+    if (!svcMatch) continue;
+    const svcBlock = text.slice(svcMatch.index + svcMatch[0].length).split(/^[^\s#]/m)[0];
+    const svcRe = /^ {2}([A-Za-z0-9_.-]+):\s*$/gm;
+    let m;
+    while ((m = svcRe.exec(svcBlock))) {
+      const rest = svcBlock.slice(m.index + m[0].length, m.index + m[0].length + 2000);
+      const img = rest.match(/^ {4}image:\s*['"]?([^'"\s]+)/m);
+      const name = m[1];
+      const imgEntry = img ? img[1].toLowerCase() : null;
+      const ports = [...rest.matchAll(/"?(\d{2,5})\s*:\s*\d{2,5}"?/g)].map((p) => Number(p[1]));
+      // vendor labels from the image repo name when the service name is generic
+      const vendorFromImage = imgEntry ? (imgEntry.includes('gotenberg') ? 'Gotenberg' : imgEntry.includes('docling') ? 'Docling' : imgEntry.split('/').pop().replace(/:.*$/, '')) : null;
+      const label = imgEntry && /^(gotenberg|docling|hindsight|architxt(-repo)?|postgres|redis|mongo)$/.test(vendorFromImage) && name !== vendorFromImage ? `${name} (${vendorFromImage})` : name;
+      out.push({ name: label, image: img ? img[1] : null, ports, source: f });
+    }
+  }
+  return out;
 }
 
 export async function analyzeRepository(repoRef, options = {}, onProgress = () => {}) {
@@ -82,79 +102,89 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   const repo = await resolveRepository(repoRef);
   onProgress('repo-resolved', { path: repo.path, head: repo.head, files: repo.files.length });
 
-  const det = await collectDeterministicFacts(repo, { maxFiles: options.maxFiles ?? 100000 });
-  onProgress('facts', { internal: det.internal.length, external: det.external.length, scanned: det.scannedFiles });
+  const units = await workspaceUnits(repo);
+  const partOf = makePartOf(units);
 
-  const internalModules = deriveInternalModules(repo.files);
+  // 1. import + env facts
+  const det = await collectDeterministicFacts(repo, { maxFiles: options.maxFiles ?? 100000 });
   const envKeys = await collectEnvKeys(repo).catch(() => []);
-  const envRefs = await collectEnvKeyRefs(repo).catch(() => []);
-  const externals = buildExternalNodes(det, envKeys, internalModules);
-  // node builtins are not architecture externals — drop them (both `node:fs`
-  // and bare `fs` forms), and so are tsconfig path aliases like `@/…`
+  onProgress('facts', { external: det.external.length, scanned: det.scannedFiles, envKeys: envKeys.length });
+
+  // node builtins + ts path aliases are not externals
   const BUILTIN_MODS = new Set((await import('node:module')).builtinModules);
-  const BUILTIN = (label) => /^node:/.test(label) || BUILTIN_MODS.has(label) || /^@\//.test(label);
-  const filteredExternals = externals.filter((x) => !BUILTIN(x.label));
-  const callSites = await collectCallSiteFacts(repo, det).catch(() => []);
+  const isBuiltin = (p) => /^node:/.test(p) || BUILTIN_MODS.has(p) || /^@\//.test(p);
+  const externalImports = det.external.filter((e) => !isBuiltin(e.package));
+
+  // 2. surface: routes + consumed hosts
   const surface = await collectSurfaceFacts(repo, det).catch(() => null);
 
-  // facts for the OFK-style builder
-  const extNodes = filteredExternals.map((x) => ({ id: x.id, name: x.label, desc: x.type }));
-  // OFK-style: per-external-package edges from the importing top-level dir to the
-  // external node, so overview shows part -> Outside services arrows.
-  const labelByPkg = new Map(filteredExternals.map((x) => [x.label, x.id]));
-  const wu = await workspaceUnits(repo);
-  const unitDirOf = (f) => {
-    let best = f.split('/')[0];
-    for (const u of wu) if (f === u.dir || f.startsWith(u.dir + '/')) { if (u.dir.length > best.length || !f.startsWith(best + '/')) best = u.dir; }
-    return best;
-  };
-  const pkgUse = new Map();
-  for (const e of det.external) {
-    const extId = labelByPkg.get(e.package);
-    if (!extId) continue; // internal module or node builtin
-    const t = unitDirOf(e.from);
-    if (!pkgUse.has(extId)) pkgUse.set(extId, new Map());
-    const m = pkgUse.get(extId);
-    m.set(t, (m.get(t) ?? 0) + 1);
-  }
-  // Map workspace-internal packages (@architxt/aql) to the collapsed folder node
-  // that stands for their code (packages/aql/src), so overview draws
-  // server/ -> aql arrows via representative() instead of vanishing.
-  const internalByPkg = new Map();
-  for (const p of det.external.map((e) => e.package)) {
-    const head = p.startsWith('@') ? p.split('/')[1] : p.split('/')[0];
-    if (!internalModules.has(head)) continue;
-    const unit = wu.find((u) => (u.manifest?.rawName ?? u.manifest?.name) === head || u.dir === `packages/${head}` || u.dir.endsWith(`/${head}`));
-    internalByPkg.set(p, unit ? `${unit.dir}/src` : `packages/${head}/src`);
-  }
-  const linkFacts = [];
-  for (const c of callSites) linkFacts.push({ from: c.from, to: c.target, kind: c.kind === 'http' ? 'call' : 'data', label: c.label, evidence: [{ file: c.from, line: 0, text: c.label }] });
-  for (const [extId, byDir] of pkgUse) {
-    for (const [dir, count] of byDir) {
-      const label = filteredExternals.find((x) => x.id === extId)?.label;
-      const isInternal = label && internalByPkg.has(label);
-      const target = isInternal ? internalByPkg.get(label) : extId;
-      linkFacts.push({ from: dir, to: target, kind: 'import', evidence: [{ file: `${dir}/ (package import)`, line: 0, text: `${count}× ${label ?? extId}` }] });
-    }
-  }
-  const locOf = new Map();
-  const SRC_RE = /\.(mjs|cjs|js|ts|tsx|jsx|py|go|rs|java|c|h|cpp|hpp|cs|rb|php|swift|kt|scala)$/i;
-  for (const f of repo.files.filter((f) => SRC_RE.test(f))) {
-    try { locOf.set(f, readSourceFileSync(repo, f)?.split('\n').length ?? 0); } catch { locOf.set(f, 0); }
-  }
-  const facts = {
-    files: repo.files.filter((f) => locOf.has(f)).map((p) => ({ path: p, loc: locOf.get(p) ?? 0 })),
-    imports: det.internal.map((i) => ({ from: i.from, to: i.to, line: 0, text: '', kind: i.kind })),
-    links: linkFacts,
-    externals: extNodes,
-    tech: await techMap(repo),
-    units: wu.map((u) => ({ dir: u.dir, name: u.manifest?.name ?? null, tech: u.manifest?.tech ?? null })),
-    source: { repo: repoRef, head: repo.head },
-  };
-  const model = buildMap(facts);
-  onProgress('map', { nodes: Object.keys(model.nodes).length, links: model.links.length });
+  // 3. deploy manifests → ports + container blocks
+  const manifests = await scanDeployManifests(repo).catch(() => ({ files: [], exposedPorts: [] }));
+  const containers = parseContainers(repo, findManifestFiles(repo.files).filter((f) => !/node_modules|tests\/e2e/i.test(f)));
+  onProgress('manifests', { files: manifests.files.length, containers: containers.length, ports: manifests.exposedPorts.length });
 
-  const structured = compileStructuredReport(model, { maxBlocks: options.maxBlocks ?? 12, depth: options.depth ?? 'overview' });
+  // 4. connection-string schemes from .env* / compose / config files
+  const schemeText = [];
+  for (const f of repo.files.filter((f) => /\.ya?ml$/i.test(f) && !/(^|\/)node_modules\//.test(f)).slice(0, 30)) {
+    const c = await readSourceFile(repo, f).catch(() => null);
+    if (c) schemeText.push(c.slice(0, 16384));
+  }
+  const schemes = [...new Set(schemeText.flatMap(extractSchemes))];
+
+  // 5. routes per part: scan each framework part's files for route registrations
+  const frameworks = units.map((u) => ({ part: u.dir, tech: u.manifest?.tech ?? null }));
+  const routesByPart = new Map();
+  const WEB_TECH_RE = /express|fastify|koa|hono|nestjs|next|fastapi|django|flask|starlette|gin|echo|fiber|spring|asp\.net/i;
+  for (const f of frameworks) {
+    if (!f.tech || !WEB_TECH_RE.test(f.tech)) continue;
+    let n = 0;
+    for (const file of repo.files.filter((x) => x.startsWith(f.part + '/') && SRC_ROUTE_RE.test(x)).slice(0, 400)) {
+      const c = await readSourceFile(repo, file).catch(() => null);
+      if (!c) continue;
+      const { extractRoutes } = await import('./surface.js');
+      n += extractRoutes(c).length;
+    }
+    if (n > 0) routesByPart.set(f.part, n);
+  }
+
+  // 6. detect blocks
+  const pkgIndex = buildPackageIndex();
+  const hostIndex = buildHostIndex();
+  let blocks = detectBlocks({
+    externalImports,
+    envKeys,
+    schemes,
+    urls: surface?.consumedCode?.map((c) => ({ host: c.target, evidencePath: c.evidencePath })) ?? [],
+    containers,
+    frameworks,
+    routesByPart,
+    partOf,
+    listenFiles: [],
+  });
+  blocks = normalizeKinds(blocks, envKeys);
+  onProgress('blocks', { blocks: blocks.length });
+
+  // 7. edges
+  const packageToBlock = new Map();
+  for (const e of externalImports) {
+    const id = resolveBlockId(e.package, blocks, pkgIndex, hostIndex);
+    if (id) packageToBlock.set(e.package, id);
+  }
+  const hostToBlock = new Map();
+  for (const c of surface?.consumedCode ?? []) {
+    const id = resolveBlockId(c.target, blocks, pkgIndex, hostIndex);
+    if (id) hostToBlock.set(c.target.toLowerCase(), id);
+  }
+  const edges = deriveEdges(blocks, { externalImports, urls: surface?.consumedCode ?? [], routesByPart, partOf, packageToBlock, hostToBlock });
+  onProgress('edges', { edges: edges.length });
+
+  // 8. report
+  const structured = compileStructuredReport({
+    blocks,
+    edges,
+    surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts: (surface.consumedCode ?? []).map((c) => c.target) } : null,
+    stats: { files: repo.files.length, ms: Date.now() - t0, head: repo.head },
+  });
 
   let explanation = null;
   if (llmEnabled(options.explain)) {
@@ -169,7 +199,9 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   return {
     structured,
     surface: surface ? { routes: (surface.exposed ?? []).map((e) => e.detail), consumedHosts: surface.consumedCode ?? [] } : null,
+    blocks,
+    edges,
     explanation,
-    stats: { ...model.stats, ms: Date.now() - t0, head: repo.head },
+    stats: { files: repo.files.length, imports: det.external.length, blocks: blocks.length, edges: edges.length, ms: Date.now() - t0, head: repo.head },
   };
 }
