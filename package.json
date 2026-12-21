@@ -1,6 +1,6 @@
 {
   "name": "architxt-repo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic repository-to-architecture service for architxt. Pure function of repo HEAD; LLM explanation optional (off by default).",
   "type": "module",
   "main": "src/index.js",
