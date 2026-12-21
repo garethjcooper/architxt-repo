@@ -329,6 +329,7 @@ export async function analyzeRepository(repoRef, options = {}, onProgress = () =
   }
 
   return {
+    repo: { remoteUri: repo.remoteUri, path: repo.path, head: repo.head, commitDate: repo.commitDate, authors: repo.authors },
     structured,
     surface: surface ? { routes: finalRoutes, consumedHosts } : null,
     blocks: finalBlocks,
